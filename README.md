@@ -1,3 +1,4 @@
+
 # GPA100 Server
 
 Makes a **Xiegu GPA100** HF amplifier follow your radio's band over the amp's
@@ -6,7 +7,7 @@ VarAC, and other apps can share the radio at the same time.
 
 Runs on Windows and Linux.
 
-![GPA100 Server window](docs/screenshot.png)
+<img width="422" height="482" alt="Screenshot 2026-12-12 163352" src="https://github.com/user-attachments/assets/372bf8c9-887f-4a14-97e1-a72efb837abb" />
 
 ```
 radio ──serial──> rigctld ──TCP :4532──> WSJT-X, VarAC, ...
