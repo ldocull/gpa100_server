@@ -52,13 +52,42 @@ impl Shared {
 
     pub fn log(&self, msg: impl Into<String>) {
         let msg = msg.into();
+        // Reaches the log pane through `PaneWriter`, like every other tracing event.
         tracing::info!("{msg}");
-        let line = format!("{}  {msg}", clock());
+    }
+
+    fn push_line(&self, text: &str) {
         let mut s = self.lock();
-        s.log.push_back(line);
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            s.log.push_back(format!("{}  {}", clock(), line.trim_end()));
+        }
         while s.log.len() > 500 {
             s.log.pop_front();
         }
+    }
+}
+
+/// A `tracing` writer that appends formatted events to the GUI's log pane,
+/// so nothing needs a console window.
+pub struct PaneWriter(Shared);
+
+impl std::io::Write for PaneWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // The fmt layer writes each event in a single call.
+        self.0.push_line(&String::from_utf8_lossy(buf));
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Shared {
+    type Writer = PaneWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        PaneWriter(self.clone())
     }
 }
 

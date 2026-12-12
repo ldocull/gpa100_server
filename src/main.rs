@@ -1,5 +1,5 @@
-// Hide the console window in Windows release builds.
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// A GUI app on Windows: never open a console window (all output goes to the log pane).
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod amp;
 mod band;
@@ -33,16 +33,35 @@ fn window_icon() -> Option<eframe::egui::IconData> {
     eframe::icon_data::from_png_bytes(png).ok()
 }
 
+/// Log to the GUI's log pane, and to the terminal when there is one (Linux).
+/// `RUST_LOG=gpa100_server=debug` adds every Bluetooth frame.
+fn init_logging(shared: &Shared) {
+    use tracing_subscriber::prelude::*;
+
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "gpa100_server=info".into());
+    let pane = tracing_subscriber::fmt::layer()
+        .with_writer(shared.clone())
+        .with_ansi(false)
+        .with_target(false)
+        .with_level(false)
+        .without_time();
+    let terminal = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+    tracing_subscriber::registry().with(filter).with(pane).with(terminal).init();
+
+    // Without a console a panic message would vanish: put it in the log too.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!("internal error: {info}");
+        default_hook(info);
+    }));
+}
+
 fn main() -> eframe::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "gpa100_server=info".into()),
-        )
-        .init();
+    let shared = Shared::default();
+    init_logging(&shared);
 
     let config = Config::load();
-    let shared = Shared::default();
     if let Some(p) = Config::path() {
         shared.log(format!("settings: {}", p.display()));
     }

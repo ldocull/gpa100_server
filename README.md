@@ -148,7 +148,7 @@ that project's code.
 - The app also sends a frequency frame on its own, on connect and on every
   change. For example, 14.074 MHz is `FE FE E0 A4 03 00 40 07 14 00 FD`.
 
-To log every Bluetooth frame, run with `RUST_LOG=gpa100_server=debug`.
+Messages appear in the log pane at the bottom of the window. To also log every Bluetooth frame, start the app with the environment variable `RUST_LOG=gpa100_server=debug`.
 
 ## License
 
