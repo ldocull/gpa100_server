@@ -1,0 +1,258 @@
+//! Hamlib rigctld: optionally start and supervise it (it owns the radio's
+//! serial port), and poll it over TCP for frequency / PTT. Other apps
+//! (WSJT-X, VarAC, ...) connect to the same rigctld port as "Hamlib NET rigctl".
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::process::{Child, Command};
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+
+use crate::config::RigctldConfig;
+use crate::state::{RigState, Shared};
+
+const IO_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub enum RigCommand {
+    /// Apply new settings: stop rigctld (if managed), then start again.
+    Restart(RigctldConfig),
+    Stop,
+}
+
+pub struct RigctldClient {
+    reader: BufReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
+}
+
+impl RigctldClient {
+    pub async fn connect(host: &str, port: u16) -> Result<Self> {
+        let stream = timeout(IO_TIMEOUT, TcpStream::connect((host, port)))
+            .await
+            .context("timed out connecting to rigctld")??;
+        stream.set_nodelay(true)?;
+        let (r, w) = stream.into_split();
+        Ok(Self { reader: BufReader::new(r), writer: w })
+    }
+
+    async fn command(&mut self, cmd: &str) -> Result<String> {
+        self.writer.write_all(format!("{cmd}\n").as_bytes()).await?;
+        let mut line = String::new();
+        let n = timeout(IO_TIMEOUT, self.reader.read_line(&mut line))
+            .await
+            .context("rigctld did not answer")??;
+        if n == 0 {
+            bail!("rigctld closed the connection");
+        }
+        let line = line.trim();
+        if let Some(code) = line.strip_prefix("RPRT ") {
+            bail!("rigctld error {code} for '{cmd}'");
+        }
+        Ok(line.to_owned())
+    }
+
+    pub async fn get_freq(&mut self) -> Result<u64> {
+        let s = self.command("f").await?;
+        let hz: f64 = s.parse().with_context(|| format!("bad frequency '{s}'"))?;
+        Ok(hz.round() as u64)
+    }
+
+    pub async fn get_ptt(&mut self) -> Result<bool> {
+        Ok(self.command("t").await? != "0")
+    }
+}
+
+fn spawn_rigctld(cfg: &RigctldConfig, shared: &Shared) -> Result<Child> {
+    let mut cmd = Command::new(&cfg.path);
+    cmd.arg("-m").arg(cfg.model.to_string());
+    if !cfg.serial_port.trim().is_empty() {
+        cmd.arg("-r").arg(cfg.serial_port.trim());
+        cmd.arg("-s").arg(cfg.baud.to_string());
+    }
+    cmd.arg("-T").arg(&cfg.host).arg("-t").arg(cfg.port.to_string());
+    cmd.args(cfg.extra_args.split_whitespace());
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    cmd.kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("could not start '{}' (is Hamlib installed?)", cfg.path))?;
+    if let Some(stderr) = child.stderr.take() {
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                shared.log(format!("rigctld: {line}"));
+            }
+        });
+    }
+    shared.log(format!(
+        "started rigctld (model {}, {} @ {} baud, listening on {}:{})",
+        cfg.model, cfg.serial_port, cfg.baud, cfg.host, cfg.port
+    ));
+    Ok(child)
+}
+
+async fn stop_child(child: &mut Option<Child>, shared: &Shared) {
+    if let Some(mut c) = child.take() {
+        let _ = c.kill().await;
+        shared.log("stopped rigctld");
+    }
+    shared.lock().rigctld_running = false;
+}
+
+fn publish(state: RigState, shared: &Shared, tx: &watch::Sender<RigState>) {
+    shared.lock().rig = state.clone();
+    tx.send_if_modified(|cur| {
+        let changed = *cur != state;
+        *cur = state;
+        changed
+    });
+}
+
+/// Supervises rigctld and polls it until the command channel closes.
+pub async fn run(
+    mut cfg: RigctldConfig,
+    report_ptt: watch::Receiver<bool>,
+    shared: Shared,
+    tx: watch::Sender<RigState>,
+    mut cmds: mpsc::UnboundedReceiver<RigCommand>,
+) {
+    let mut child: Option<Child> = None;
+    let mut client: Option<RigctldClient> = None;
+    let mut stopped = false;
+    let mut next_attempt = Instant::now();
+    let mut last_error = String::new();
+    let mut ticker = interval(Duration::from_millis(cfg.poll_ms.max(50)));
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            cmd = cmds.recv() => {
+                stop_child(&mut child, &shared).await;
+                client = None;
+                publish(RigState::default(), &shared, &tx);
+                match cmd {
+                    None => return,
+                    Some(RigCommand::Stop) => stopped = true,
+                    Some(RigCommand::Restart(new_cfg)) => {
+                        cfg = new_cfg;
+                        stopped = false;
+                        last_error.clear();
+                        next_attempt = Instant::now();
+                        ticker = interval(Duration::from_millis(cfg.poll_ms.max(50)));
+                        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+                    }
+                }
+            }
+            _ = ticker.tick() => {
+                if stopped {
+                    continue;
+                }
+                let now = Instant::now();
+
+                if cfg.manage {
+                    if let Some(c) = child.as_mut()
+                        && let Ok(Some(status)) = c.try_wait() {
+                            shared.log(format!("rigctld exited ({status}); restarting in 3 s"));
+                            child = None;
+                            client = None;
+                            shared.lock().rigctld_running = false;
+                            publish(RigState::default(), &shared, &tx);
+                            next_attempt = now + Duration::from_secs(3);
+                        }
+                    if child.is_none() && now >= next_attempt {
+                        match spawn_rigctld(&cfg, &shared) {
+                            Ok(c) => {
+                                child = Some(c);
+                                shared.lock().rigctld_running = true;
+                                // Give rigctld a moment to open the port and listen.
+                                next_attempt = now + Duration::from_millis(750);
+                            }
+                            Err(e) => {
+                                shared.log(format!("{e:#}"));
+                                next_attempt = now + Duration::from_secs(10);
+                            }
+                        }
+                        continue;
+                    }
+                }
+
+                if client.is_none() {
+                    if now < next_attempt {
+                        continue;
+                    }
+                    match RigctldClient::connect(&cfg.host, cfg.port).await {
+                        Ok(c) => {
+                            shared.log(format!("connected to rigctld at {}:{}", cfg.host, cfg.port));
+                            last_error.clear();
+                            client = Some(c);
+                        }
+                        Err(e) => {
+                            let msg = format!("rigctld not reachable at {}:{}: {e:#}", cfg.host, cfg.port);
+                            if msg != last_error {
+                                shared.log(&msg);
+                                last_error = msg;
+                            }
+                            next_attempt = now + Duration::from_secs(2);
+                            continue;
+                        }
+                    }
+                }
+
+                let Some(c) = client.as_mut() else { continue };
+                let polled = async {
+                    let freq = c.get_freq().await?;
+                    let ptt = if *report_ptt.borrow() { c.get_ptt().await? } else { false };
+                    anyhow::Ok(RigState { connected: true, freq_hz: Some(freq), ptt })
+                }
+                .await;
+                match polled {
+                    Ok(state) => publish(state, &shared, &tx),
+                    Err(e) => {
+                        shared.log(format!("rigctld poll failed: {e:#}"));
+                        client = None;
+                        publish(RigState::default(), &shared, &tx);
+                        next_attempt = now + Duration::from_secs(2);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// A fake rigctld that answers `f` and `t` like the real one.
+    #[tokio::test]
+    async fn client_reads_freq_and_ptt() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (r, mut w) = sock.into_split();
+            let mut lines = BufReader::new(r).lines();
+            while let Ok(Some(cmd)) = lines.next_line().await {
+                let reply = match cmd.as_str() {
+                    "f" => "14074000\n",
+                    "t" => "1\n",
+                    _ => "RPRT -1\n",
+                };
+                w.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let mut c = RigctldClient::connect("127.0.0.1", port).await.unwrap();
+        assert_eq!(c.get_freq().await.unwrap(), 14_074_000);
+        assert!(c.get_ptt().await.unwrap());
+        assert!(c.command("x").await.is_err());
+    }
+}

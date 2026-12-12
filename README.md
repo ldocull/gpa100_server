@@ -1,0 +1,151 @@
+# GPA100 Server
+
+Makes a **Xiegu GPA100** HF amplifier follow your radio's band over the amp's
+built-in Bluetooth. Hamlib `rigctld` owns the radio's serial port, so WSJT-X,
+VarAC, and other apps can share the radio at the same time.
+
+Runs on Windows and Linux.
+
+![GPA100 Server window](docs/screenshot.png)
+
+```
+radio ──serial──> rigctld ──TCP :4532──> WSJT-X, VarAC, ...
+                     │
+                     └──TCP──> GPA100 Server ──Bluetooth──> GPA100 (band follows the radio)
+```
+
+## Features
+
+- Polls the radio's frequency through rigctld and sends it to the GPA100 over
+  Bluetooth LE. The amp selects the matching band.
+- Starts and supervises `rigctld` for you, or connects to one that is already
+  running.
+- Pick the Hamlib rig model and serial port from lists.
+- Reconnects to the amp and to rigctld automatically.
+- Light, dark, and system themes.
+
+## Download
+
+Get the latest build from the
+[Releases](https://github.com/ldocull/gpa100_server/releases) page:
+
+- **Windows**: `gpa100_server-windows-x86_64.zip`. Unzip it and run `gpa100_server.exe`.
+- **Linux**: `gpa100_server-linux-x86_64.tar.gz`. Extract it and run `./gpa100_server`.
+  You need BlueZ (`bluetoothd`) running, and your user must be in the
+  `dialout` group to open the radio's serial port.
+
+## Setup
+
+### 1. Install Hamlib
+
+The app runs Hamlib's `rigctld`.
+
+- **Windows**: download `hamlib-w64-x.y.z.zip` (or the `.exe` installer) from
+  [Hamlib releases](https://github.com/Hamlib/Hamlib/releases). Put its `bin`
+  folder on your PATH, or enter the full path to `rigctld.exe` in the app.
+- **Linux**: `sudo apt install libhamlib-utils` (Debian/Ubuntu), or your
+  distribution's equivalent.
+
+### 2. Prepare the GPA100's Bluetooth
+
+These steps follow the GPA100 operation manual (Bluetooth module function on
+page 12, and Appendix 5).
+
+1. **Turn Bluetooth on.** Short-press the **BT** button on the front panel. The
+   BT light **flashes**: Bluetooth is on and waiting for a connection.
+2. **Check the amp's Bluetooth details (optional).** Long-press **BT** (about
+   2 seconds). The screen shows the Bluetooth name (**`XG_GPA100`**), its MAC
+   address, and the connection status.
+3. **Select the Bluetooth channel.** The amp starts on the **ACC** channel by
+   default, so you have to switch it by hand:
+   - Make sure the amp is in **automatic** mode. Short-press **AUTO** until
+     **[A]** shows in the lower-left corner of the screen.
+   - Long-press **AUTO** to open the channel selection screen.
+   - Move the cursor to **BLUETOOTH** with the buttons under the display,
+     press **OK**, then **EXIT**.
+
+   The amp remembers this setting when it is powered off.
+4. **Disconnect anything else.** The amp accepts one Bluetooth connection at a
+   time and stops advertising while connected. Disconnect any IC-705 or phone
+   app first.
+
+The manual pairs the IC-705 with PIN **0000**. This app connects without
+pairing. If your system insists on pairing, use PIN `0000`.
+
+### 3. Configure GPA100 Server
+
+1. Start the app and open **rigctld settings**.
+2. Choose your **Rig model** (type in the filter box, e.g. `KX3`), the radio's
+   **Serial port**, and the **Baud** rate set in the radio's menu.
+3. Click **Apply & restart**. The status should show **rigctld running** and
+   **polling**, and the radio's frequency appears at the top.
+4. Under **Amplifier (Bluetooth)**, click **Scan**. The GPA100 is listed in
+   **bold** (it shows up as `XG_GPA100`). Click **Connect**.
+5. When connected, the amp's **BT light stays on**. Change band on the radio
+   and check that the band on the GPA100's display (lower-right corner) follows.
+
+The app remembers the amp and reconnects to it at the next start.
+
+### 4. Point your other apps at rigctld
+
+In WSJT-X, VarAC, and similar apps, choose rig **Hamlib NET rigctl** with
+server `127.0.0.1:4532`. Don't let them open the radio's COM port directly:
+rigctld owns it.
+
+### Keying the amp (PTT)
+
+Use the GPA100's rear **KEY** jack: a low level (below 0.7 V) puts the amp in
+transmit. Wire it to your radio's PTT/key output.
+
+The app can also report the radio's TX state over Bluetooth (**Report PTT to
+amp**). That state comes from polling rigctld, so it arrives up to one poll
+interval *after* the radio keys up. The amp's relays can then switch while RF
+is present. Leave that option off unless you understand the risk.
+
+## Settings file
+
+- Windows: `%APPDATA%\gpa100_server\config\config.toml`
+- Linux: `~/.config/gpa100_server/config.toml`
+
+Set the environment variable `GPA100_SERVER_CONFIG` to use a different file,
+for example for a portable install.
+
+## Building from source
+
+Install Rust (<https://rustup.rs>), then:
+
+```sh
+cargo build --release
+```
+
+Linux needs the D-Bus development files: `sudo apt install libdbus-1-dev pkg-config`.
+
+## How the Bluetooth link works
+
+Xiegu has not published this protocol. The details below were learned from the
+open-source [TCI-BLE-CI-V-Bridge](https://github.com/K7MDL2/TCI-BLE-CI-V-Bridge)
+project. This program is an independent implementation and copies none of
+that project's code.
+
+- The GPA100 is a Bluetooth LE peripheral with a serial-style service, `0xFFE0`,
+  and one characteristic, `0xFFE1`, for notify and write. The app connects to
+  it as the central.
+- The amp expects an Icom IC-705, so the app answers as one: CI-V radio address
+  `0xA4`, controller address `0xE0`. Frames look like
+  `FE FE <to> <from> <cmd> [data] FD`.
+- **Handshake** (Icom Bluetooth pairing): the amp sends `FE F1 00 61 … FD` and
+  `FE F1 00 62 … FD`, and the app echoes them. Then the amp sends
+  `FE F1 00 63 … FD`, and the app replies `FE F1 00 63 01 FD` followed by
+  `FE F1 00 64 FD`.
+- **Polls from the amp:**
+
+  | Amp sends              | App replies                                |
+  |------------------------|--------------------------------------------|
+  | `FE FE A4 E0 03 FD`    | `FE FE E0 A4 03 <5 BCD bytes> FD` (frequency) |
+  | `FE FE A4 E0 1C 00 FD` | `FE FE E0 A4 1C 00 <00/01> FD` (TX state)  |
+  | `FE FE A4 E0 19 00 FD` | `FE FE E0 A4 19 00 A4 FD` (radio ID)       |
+
+- The app also sends a frequency frame on its own, on connect and on every
+  change. For example, 14.074 MHz is `FE FE E0 A4 03 00 40 07 14 00 FD`.
+
+To log every Bluetooth frame, run with `RUST_LOG=gpa100_server=debug`.
