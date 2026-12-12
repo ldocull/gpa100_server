@@ -149,3 +149,15 @@ that project's code.
   change. For example, 14.074 MHz is `FE FE E0 A4 03 00 40 07 14 00 FD`.
 
 To log every Bluetooth frame, run with `RUST_LOG=gpa100_server=debug`.
+
+## License
+
+Copyright (C) 2026 WR9R
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See [LICENSE](LICENSE) for the full text.
+
+This program is distributed WITHOUT ANY WARRANTY, without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.

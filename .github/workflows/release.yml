@@ -42,14 +42,14 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/release/gpa100_server.exe, README.md dist/
+          Copy-Item target/release/gpa100_server.exe, README.md, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath ${{ matrix.asset }}
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
           mkdir -p dist/gpa100_server
-          cp target/release/gpa100_server README.md dist/gpa100_server/
+          cp target/release/gpa100_server README.md LICENSE dist/gpa100_server/
           tar -C dist -czf ${{ matrix.asset }} gpa100_server
 
       - uses: actions/upload-artifact@v4

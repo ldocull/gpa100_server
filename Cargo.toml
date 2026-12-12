@@ -4,6 +4,7 @@ version = "1.0.0"
 edition = "2024"
 description = "Makes a Xiegu GPA100 amplifier follow the radio's band over Bluetooth, with Hamlib rigctld sharing the radio."
 repository = "https://github.com/ldocull/gpa100_server"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 anyhow = "1.0.105"
