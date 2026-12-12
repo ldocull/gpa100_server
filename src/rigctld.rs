@@ -16,7 +16,13 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use crate::config::RigctldConfig;
 use crate::state::{RigState, Shared};
 
-const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// rigctld serves one request at a time on the radio's serial port, so while
+/// WSJT-X, VarAC etc. are busy (or Hamlib is retrying the radio) a reply can
+/// take several seconds. Only give up on the connection well past that.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Replies slower than this are logged, to show how loaded rigctld is.
+const SLOW_REPLY: Duration = Duration::from_secs(1);
 
 pub enum RigCommand {
     /// Apply new settings: stop rigctld (if managed), then start again.
@@ -27,24 +33,37 @@ pub enum RigCommand {
 pub struct RigctldClient {
     reader: BufReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
+    /// Slow replies since the caller last took them, for the log.
+    slow_replies: Vec<String>,
 }
 
 impl RigctldClient {
     pub async fn connect(host: &str, port: u16) -> Result<Self> {
-        let stream = timeout(IO_TIMEOUT, TcpStream::connect((host, port)))
+        let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
             .await
             .context("timed out connecting to rigctld")??;
         stream.set_nodelay(true)?;
         let (r, w) = stream.into_split();
-        Ok(Self { reader: BufReader::new(r), writer: w })
+        Ok(Self { reader: BufReader::new(r), writer: w, slow_replies: Vec::new() })
+    }
+
+    pub fn take_slow_replies(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.slow_replies)
     }
 
     async fn command(&mut self, cmd: &str) -> Result<String> {
+        let started = Instant::now();
         self.writer.write_all(format!("{cmd}\n").as_bytes()).await?;
         let mut line = String::new();
-        let n = timeout(IO_TIMEOUT, self.reader.read_line(&mut line))
+        let n = timeout(REPLY_TIMEOUT, self.reader.read_line(&mut line))
             .await
-            .context("rigctld did not answer")??;
+            .with_context(|| {
+                format!("rigctld did not answer '{cmd}' within {} s", REPLY_TIMEOUT.as_secs())
+            })??;
+        let took = started.elapsed();
+        if took >= SLOW_REPLY {
+            self.slow_replies.push(format!("rigctld slow: '{cmd}' took {:.1} s", took.as_secs_f64()));
+        }
         if n == 0 {
             bail!("rigctld closed the connection");
         }
@@ -213,6 +232,9 @@ pub async fn run(
                     anyhow::Ok(RigState { connected: true, freq_hz: Some(freq), ptt })
                 }
                 .await;
+                for msg in c.take_slow_replies() {
+                    shared.log(msg);
+                }
                 match polled {
                     Ok(state) => publish(state, &shared, &tx),
                     Err(e) => {

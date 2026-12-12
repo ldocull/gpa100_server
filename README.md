@@ -1,4 +1,3 @@
-
 # GPA100 Server
 
 Makes a **Xiegu GPA100** HF amplifier follow your radio's band over the amp's
@@ -100,8 +99,34 @@ transmit. Wire it to your radio's PTT/key output.
 
 The app can also report the radio's TX state over Bluetooth (**Report PTT to
 amp**). That state comes from polling rigctld, so it arrives up to one poll
-interval *after* the radio keys up. The amp's relays can then switch while RF
-is present. Leave that option off unless you understand the risk.
+interval *after* the radio keys up, and later still when rigctld is busy. The
+amp's relays can then switch while RF is present. Leave that option off unless
+you understand the risk.
+
+#### Digital modes (VARA, FT8, ...)
+
+**Use the hardwired PTT for digital modes.** VARA, WSJT-X and similar apps key
+the radio many times a minute, and each transmission starts with RF almost at
+once. Keying the amp over Bluetooth can't keep up:
+
+- rigctld serves one request at a time on the radio's serial port. While
+  WSJT-X or VarAC is also polling it, a reply can take a second or more, so the
+  amp would hear about PTT late.
+- Hamlib can answer from its cache, so a PTT change at the radio may not be
+  seen until the cache expires, however short the poll interval.
+
+With the **KEY** jack wired to the radio's PTT output, the amp switches with
+the radio. Bluetooth then only has to carry band changes, which it does
+reliably. Let VARA, VarAC or WSJT-X key the radio through rigctld (PTT method
+**CAT**), as usual.
+
+If you do use **Report PTT to amp**, keep the poll interval short (the minimum
+is 50 ms) and add a TX delay in the digital app so audio starts after the amp
+has switched.
+
+Replies from rigctld that take a second or more are logged as
+`rigctld slow: 'f' took 1.4 s`. The app waits up to 10 s for a reply before it
+reconnects to rigctld.
 
 ## Settings file
 
