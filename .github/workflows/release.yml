@@ -71,7 +71,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" assets/* \
-            --repo "${{ github.repository }}" \
-            --title "GPA100 Server ${{ github.ref_name }}" \
-            --generate-notes
+          # Re-running for an existing release replaces its files.
+          if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            gh release upload "${{ github.ref_name }}" assets/* --clobber \
+              --repo "${{ github.repository }}"
+          else
+            gh release create "${{ github.ref_name }}" assets/* \
+              --repo "${{ github.repository }}" \
+              --title "GPA100 Server ${{ github.ref_name }}" \
+              --generate-notes
+          fi
