@@ -122,7 +122,8 @@ reliably. Let VARA, VarAC or WSJT-X key the radio through rigctld (PTT method
 
 If you do use **Report PTT to amp**, keep the poll interval short (the minimum
 is 50 ms) and add a TX delay in the digital app so audio starts after the amp
-has switched.
+has switched. With that option on, the app reads PTT on every poll and the
+frequency only every 500 ms, to keep the load on rigctld down.
 
 Replies from rigctld that take a second or more are logged as
 `rigctld slow: 'f' took 1.4 s`. The app waits up to 10 s for a reply before it

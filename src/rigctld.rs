@@ -135,6 +135,16 @@ fn publish(state: RigState, shared: &Shared, tx: &watch::Sender<RigState>) {
     });
 }
 
+/// While PTT is reported, it is read on every poll so the amp hears about TX
+/// quickly; the frequency (which rarely changes) is read only this often.
+const FREQ_POLL_WITH_PTT: Duration = Duration::from_millis(500);
+
+/// Whether this poll should read the frequency. Without PTT reporting it is
+/// the only thing read, so it is read every poll.
+fn freq_due(want_ptt: bool, now: Instant, next_freq_poll: Instant, last_freq: Option<u64>) -> bool {
+    !want_ptt || last_freq.is_none() || now >= next_freq_poll
+}
+
 /// Supervises rigctld and polls it until the command channel closes.
 pub async fn run(
     mut cfg: RigctldConfig,
@@ -148,6 +158,9 @@ pub async fn run(
     let mut stopped = false;
     let mut next_attempt = Instant::now();
     let mut last_error = String::new();
+    // Last frequency read on this connection, and when to read it again.
+    let mut last_freq: Option<u64> = None;
+    let mut next_freq_poll = Instant::now();
     let mut ticker = interval(Duration::from_millis(cfg.poll_ms.max(50)));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -156,6 +169,7 @@ pub async fn run(
             cmd = cmds.recv() => {
                 stop_child(&mut child, &shared).await;
                 client = None;
+                last_freq = None;
                 publish(RigState::default(), &shared, &tx);
                 match cmd {
                     None => return,
@@ -182,6 +196,7 @@ pub async fn run(
                             shared.log(format!("rigctld exited ({status}); restarting in 3 s"));
                             child = None;
                             client = None;
+                            last_freq = None;
                             shared.lock().rigctld_running = false;
                             publish(RigState::default(), &shared, &tx);
                             next_attempt = now + Duration::from_secs(3);
@@ -226,12 +241,19 @@ pub async fn run(
                 }
 
                 let Some(c) = client.as_mut() else { continue };
+                let want_ptt = *report_ptt.borrow();
+                let read_freq = freq_due(want_ptt, now, next_freq_poll, last_freq);
                 let polled = async {
-                    let freq = c.get_freq().await?;
-                    let ptt = if *report_ptt.borrow() { c.get_ptt().await? } else { false };
+                    let freq = if read_freq { c.get_freq().await? } else { last_freq.unwrap_or_default() };
+                    let ptt = if want_ptt { c.get_ptt().await? } else { false };
                     anyhow::Ok(RigState { connected: true, freq_hz: Some(freq), ptt })
                 }
                 .await;
+                if let Ok(state) = &polled
+                    && read_freq {
+                        last_freq = state.freq_hz;
+                        next_freq_poll = now + FREQ_POLL_WITH_PTT;
+                    }
                 for msg in c.take_slow_replies() {
                     shared.log(msg);
                 }
@@ -240,6 +262,7 @@ pub async fn run(
                     Err(e) => {
                         shared.log(format!("rigctld poll failed: {e:#}"));
                         client = None;
+                        last_freq = None;
                         publish(RigState::default(), &shared, &tx);
                         next_attempt = now + Duration::from_secs(2);
                     }
@@ -253,6 +276,18 @@ pub async fn run(
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn freq_poll_schedule() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(100);
+        // No PTT reporting: frequency every poll.
+        assert!(freq_due(false, now, later, Some(7_074_000)));
+        // PTT reporting: frequency when unknown or due, otherwise skipped.
+        assert!(freq_due(true, now, later, None));
+        assert!(!freq_due(true, now, later, Some(7_074_000)));
+        assert!(freq_due(true, later, later, Some(7_074_000)));
+    }
 
     /// A fake rigctld that answers `f` and `t` like the real one.
     #[tokio::test]
