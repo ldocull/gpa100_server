@@ -81,7 +81,7 @@ fn main() -> eframe::Result<()> {
     ));
     runtime.spawn(amp::run(config.amp.clone(), shared.clone(), rig_rx, amp_cmd_rx));
 
-    let title = format!("GPA100 Server v{}", env!("CARGO_PKG_VERSION"));
+    let title = format!("WR9R GPA100 Server v{}", env!("CARGO_PKG_VERSION"));
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(&title)
         .with_inner_size([560.0, 640.0])

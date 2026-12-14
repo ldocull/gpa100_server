@@ -1,0 +1,6 @@
+{
+  "VsCodeTaskButtons.showCounter": false,
+  "VsCodeTaskButtons.tasks": [
+    { "label": "$(package) Build Release", "task": "Build Release", "tooltip": "cargo build --release" }
+  ]
+}
