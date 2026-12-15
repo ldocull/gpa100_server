@@ -29,7 +29,22 @@ radio ──serial──> rigctld ──TCP :4532──> WSJT-X, VarAC, ...
 Get the latest build from the
 [Releases](https://github.com/ldocull/gpa100_server/releases) page:
 
-- **Windows**: `gpa100_server-windows-x86_64.zip`. Unzip it and run `gpa100_server.exe`.
+- **Windows (recommended)**: `gpa100_server-setup-x86_64.exe`. Run it and
+  accept the one Windows (UAC) prompt. It installs everything the app needs:
+  - GPA100 Server in `C:\Program Files\GPA100 Server`, with a Start menu
+    shortcut (and a desktop one if you like).
+  - Its own copy of the latest **Hamlib**, so you don't need to install Hamlib
+    or set PATH. Another Hamlib you already have (or WSJT-X's) is left alone.
+  - The Microsoft **Visual C++ runtime**, only if it is missing.
+  - Optionally, a Windows Firewall rule so apps on *other* PCs on your home
+    network can reach rigctld. Leave it off if everything runs on one PC.
+
+  The app itself always runs as your normal user: don't use *Run as
+  administrator*. Upgrading is just running a newer setup; your settings are
+  kept. Uninstall from **Settings > Apps**.
+- **Windows (portable)**: `gpa100_server-windows-x86_64.zip`. Unzip it into a
+  folder you own (for example in Documents, not the root of `C:\`) and run
+  `gpa100_server.exe`. You need to install Hamlib yourself (below).
 - **Linux**: `gpa100_server-linux-x86_64.tar.gz`. Extract it and run `./gpa100_server`.
   You need BlueZ (`bluetoothd`) running, and your user must be in the
   `dialout` group to open the radio's serial port.
@@ -40,7 +55,10 @@ Get the latest build from the
 
 The app runs Hamlib's `rigctld`.
 
-- **Windows**: download `hamlib-w64-x.y.z.zip` (or the `.exe` installer) from
+- **Windows installer**: nothing to do, Hamlib comes with it. Leave
+  **rigctld path** set to `rigctld` to use that copy, or enter the full path of
+  another `rigctld.exe`.
+- **Windows zip**: download `hamlib-w64-x.y.z.zip` (or the `.exe` installer) from
   [Hamlib releases](https://github.com/Hamlib/Hamlib/releases). Put its `bin`
   folder on your PATH, or enter the full path to `rigctld.exe` in the app.
 - **Linux**: `sudo apt install libhamlib-utils` (Debian/Ubuntu), or your
@@ -137,6 +155,16 @@ reconnects to rigctld.
 Set the environment variable `GPA100_SERVER_CONFIG` to use a different file,
 for example for a portable install.
 
+## Windows troubleshooting
+
+- **No window appears:** a copy may still be running in the background. End
+  `gpa100_server.exe` (and `rigctld.exe`) in Task Manager, then start it again.
+- **"Windows protected your PC":** the setup isn't code-signed yet. Click
+  **More info**, then **Run anyway**.
+- **It only works as administrator:** an earlier admin run may have left a
+  settings file your normal account can't use. Delete
+  `%APPDATA%\gpa100_server`, then start the app normally.
+
 ## Building from source
 
 Install Rust (<https://rustup.rs>), then:
@@ -144,6 +172,9 @@ Install Rust (<https://rustup.rs>), then:
 ```sh
 cargo build --release
 ```
+
+The Windows installer script is `installer/gpa100_server.iss` (Inno Setup);
+the release workflow builds it, and the comment at its top shows how to build it by hand.
 
 Linux needs the D-Bus development files: `sudo apt install libdbus-1-dev pkg-config`.
 

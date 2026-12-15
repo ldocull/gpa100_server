@@ -20,7 +20,9 @@ impl RigModel {
 
 /// Runs `<rigctld> -l` and parses the model table.
 pub fn list_rig_models(rigctld_path: &str) -> Result<Vec<RigModel>> {
-    let mut cmd = Command::new(rigctld_path);
+    let program = crate::config::rigctld_program(rigctld_path);
+    let rigctld_path = program.display();
+    let mut cmd = Command::new(&program);
     cmd.arg("-l");
     #[cfg(windows)]
     {

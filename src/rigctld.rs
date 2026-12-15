@@ -86,7 +86,8 @@ impl RigctldClient {
 }
 
 fn spawn_rigctld(cfg: &RigctldConfig, shared: &Shared) -> Result<Child> {
-    let mut cmd = Command::new(&cfg.path);
+    let program = crate::config::rigctld_program(&cfg.path);
+    let mut cmd = Command::new(&program);
     cmd.arg("-m").arg(cfg.model.to_string());
     if !cfg.serial_port.trim().is_empty() {
         cmd.arg("-r").arg(cfg.serial_port.trim());
@@ -101,7 +102,7 @@ fn spawn_rigctld(cfg: &RigctldConfig, shared: &Shared) -> Result<Child> {
 
     let mut child = cmd
         .spawn()
-        .with_context(|| format!("could not start '{}' (is Hamlib installed?)", cfg.path))?;
+        .with_context(|| format!("could not start '{}' (is Hamlib installed?)", program.display()))?;
     if let Some(stderr) = child.stderr.take() {
         let shared = shared.clone();
         tokio::spawn(async move {
@@ -112,8 +113,13 @@ fn spawn_rigctld(cfg: &RigctldConfig, shared: &Shared) -> Result<Child> {
         });
     }
     shared.log(format!(
-        "started rigctld (model {}, {} @ {} baud, listening on {}:{})",
-        cfg.model, cfg.serial_port, cfg.baud, cfg.host, cfg.port
+        "started {} (model {}, {} @ {} baud, listening on {}:{})",
+        program.display(),
+        cfg.model,
+        cfg.serial_port,
+        cfg.baud,
+        cfg.host,
+        cfg.port
     ));
     Ok(child)
 }
