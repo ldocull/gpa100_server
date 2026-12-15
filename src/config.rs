@@ -16,7 +16,7 @@ pub enum ThemeChoice {
 pub struct RigctldConfig {
     /// Start and supervise rigctld ourselves. If false, connect to one that is already running.
     pub manage: bool,
-    /// Path to the rigctld executable (or just `rigctld` if it is on PATH).
+    /// Path to the rigctld executable, or just `rigctld`: see [`rigctld_program`].
     pub path: String,
     /// Hamlib rig model number (`rigctl -l` lists them).
     pub model: u32,
@@ -45,6 +45,31 @@ impl Default for RigctldConfig {
             poll_ms: 250,
         }
     }
+}
+
+/// Where the Windows installer puts its own copy of Hamlib, relative to our .exe.
+const BUNDLED_RIGCTLD: &str = "hamlib/bin/rigctld.exe";
+
+/// The program to run for the configured rigctld `path`.
+///
+/// A bare `rigctld` (the default) means the copy of Hamlib that the Windows
+/// installer put next to this program, when there is one, and otherwise the
+/// `rigctld` found on PATH. Any other value is used as it is.
+pub fn rigctld_program(path: &str) -> PathBuf {
+    let path = path.trim();
+    if is_bare_rigctld(path) {
+        let bundled = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join(BUNDLED_RIGCTLD)));
+        if let Some(bundled) = bundled.filter(|p| p.is_file()) {
+            return bundled;
+        }
+    }
+    PathBuf::from(if path.is_empty() { "rigctld" } else { path })
+}
+
+fn is_bare_rigctld(path: &str) -> bool {
+    path.is_empty() || path.eq_ignore_ascii_case("rigctld") || path.eq_ignore_ascii_case("rigctld.exe")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,5 +125,26 @@ impl Config {
         }
         std::fs::write(&path, toml::to_string_pretty(self)?)
             .with_context(|| format!("writing {}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_rigctld_path_is_kept() {
+        let p = r"C:\Hamlib\bin\rigctld.exe";
+        assert_eq!(rigctld_program(p), PathBuf::from(p));
+        assert_eq!(rigctld_program(" /usr/local/bin/rigctld "), PathBuf::from("/usr/local/bin/rigctld"));
+    }
+
+    #[test]
+    fn bare_rigctld_falls_back_to_path() {
+        // No hamlib/ folder next to the test binary, so PATH is used.
+        assert_eq!(rigctld_program("rigctld"), PathBuf::from("rigctld"));
+        assert_eq!(rigctld_program(""), PathBuf::from("rigctld"));
+        assert!(is_bare_rigctld("RIGCTLD.EXE"));
+        assert!(!is_bare_rigctld("rigctld-4.6"));
     }
 }

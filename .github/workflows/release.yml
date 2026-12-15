@@ -1,9 +1,11 @@
 name: Release
 
 # Push a tag like v1.0.0 to build Windows and Linux binaries and publish a GitHub release.
+# Pull requests build everything too (the installer included), without releasing.
 on:
   push:
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -44,6 +46,75 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/gpa100_server.exe, README.md, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath ${{ matrix.asset }}
+          Remove-Item -Recurse dist
+
+      # The installer bundles the newest Hamlib release and the VC++ runtime,
+      # so it works offline and the user never has to find either.
+      - name: Fetch Hamlib and the VC++ runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory build | Out-Null
+          $rel = gh api repos/Hamlib/Hamlib/releases/latest | ConvertFrom-Json
+          $asset = $rel.assets | Where-Object name -match '^hamlib-w64-[\d.]+\.zip$' | Select-Object -First 1
+          if (-not $asset) { throw "Hamlib $($rel.tag_name) has no hamlib-w64-*.zip asset" }
+          Write-Host "Hamlib $($rel.tag_name): $($asset.name)"
+          Invoke-WebRequest $asset.browser_download_url -OutFile build/hamlib.zip
+          Expand-Archive build/hamlib.zip build/hamlib-unzip
+          $top = Get-ChildItem build/hamlib-unzip -Directory | Select-Object -First 1
+          Move-Item $top.FullName build/hamlib
+          if (-not (Test-Path build/hamlib/bin/rigctld.exe)) { throw "rigctld.exe missing from $($asset.name)" }
+          & build/hamlib/bin/rigctld.exe --version
+          $ver = $asset.name -replace '^hamlib-w64-(.+)\.zip$', '$1'
+          "HAMLIB_VERSION=$ver" >> $env:GITHUB_ENV
+          Invoke-WebRequest https://aka.ms/vc14/vc_redist.x64.exe -OutFile build/vc_redist.x64.exe
+
+      - name: Build installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 7\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = (Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "${env:ProgramFiles}\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          Write-Host "Using $iscc"
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          & $iscc "/DAppVersion=$version" "/DHamlibVersion=$env:HAMLIB_VERSION" installer/gpa100_server.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          Move-Item dist/gpa100_server-setup-x86_64.exe .
+
+      # Silent install, check the files landed, then uninstall: catches a broken
+      # installer before anyone downloads it.
+      - name: Test installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = Start-Process ./gpa100_server-setup-x86_64.exe -Wait -PassThru `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=install.log'
+          if ($p.ExitCode -ne 0) { Get-Content install.log; throw "install exit code $($p.ExitCode)" }
+          $app = "$env:ProgramFiles\GPA100 Server"
+          foreach ($f in 'gpa100_server.exe', 'hamlib\bin\rigctld.exe', 'hamlib\bin\libhamlib-4.dll') {
+            if (-not (Test-Path "$app\$f")) { Get-Content install.log; throw "missing $app\$f" }
+          }
+          & "$app\hamlib\bin\rigctld.exe" --version
+          $p = Start-Process "$app\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if ($p.ExitCode -ne 0) { throw "uninstall exit code $($p.ExitCode)" }
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: gpa100_server-setup-x86_64.exe
+          path: gpa100_server-setup-x86_64.exe
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
