@@ -1,6 +1,6 @@
 [package]
 name = "gpa100_server"
-version = "1.0.5"
+version = "1.0.6"
 edition = "2024"
 description = "Makes a Xiegu GPA100 amplifier follow the radio's band over Bluetooth, with Hamlib rigctld sharing the radio."
 repository = "https://github.com/ldocull/gpa100_server"
@@ -10,7 +10,8 @@ license = "GPL-3.0-or-later"
 anyhow = "1.0.105"
 btleplug = "0.13.5"
 directories = "6.0.0"
-eframe = "0.38.0"
+# wgpu (DirectX 12 / Vulkan) first, OpenGL (glow) as the fallback for older graphics.
+eframe = { version = "0.38.0", features = ["glow"] }
 futures = "0.3.34"
 serde = { version = "1.0.230", features = ["derive"] }
 serialport = { version = "4.10.1", default-features = false }
@@ -19,6 +20,9 @@ toml = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = "1.29.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 winresource = "0.1.34"
