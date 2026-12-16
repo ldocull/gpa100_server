@@ -159,6 +159,15 @@ for example for a portable install.
 
 - **No window appears:** a copy may still be running in the background. End
   `gpa100_server.exe` (and `rigctld.exe`) in Task Manager, then start it again.
+- **"GPA100 Server could not start":** the app tries DirectX 12/Vulkan first,
+  then OpenGL. If both fail, update the graphics driver (on many laptops that
+  means the Intel driver from the laptop maker or Intel, not "Microsoft Basic
+  Display Adapter").
+- **Log file:** every run writes `%APPDATA%\gpa100_server\config\gpa100_server.log`
+  (the previous run's is `gpa100_server.old.log`). Send it along when you ask
+  for help.
+- **Force a renderer:** set the environment variable `GPA100_RENDERER` to `glow`
+  (OpenGL) or `wgpu` (DirectX 12/Vulkan).
 - **"Windows protected your PC":** the setup isn't code-signed yet. Click
   **More info**, then **Run anyway**.
 - **It only works as administrator:** an earlier admin run may have left a
