@@ -95,11 +95,15 @@ pairing. If your system insists on pairing, use PIN `0000`.
 1. Start the app and open **rigctld settings**.
 2. Choose your **Rig model** (type in the filter box, e.g. `KX3`), the radio's
    **Serial port**, and the **Baud** rate set in the radio's menu.
-3. Click **Apply & restart**. The status should show **rigctld running** and
+3. Click **Test connection**. The app asks the radio for its frequency and
+   shows the answer. If the radio answers only with handshake off, click the
+   button that appears to turn on **USB-serial cable (no handshake)**. See
+   [Radio doesn't answer](#radio-doesnt-answer-timeouts) if it fails.
+4. Click **Apply & restart**. The status should show **rigctld running** and
    **polling**, and the radio's frequency appears at the top.
-4. Under **Amplifier (Bluetooth)**, click **Scan**. The GPA100 is listed in
+5. Under **Amplifier (Bluetooth)**, click **Scan**. The GPA100 is listed in
    **bold** (it shows up as `XG_GPA100`). Click **Connect**.
-5. When connected, the amp's **BT light stays on**. Change band on the radio
+6. When connected, the amp's **BT light stays on**. Change band on the radio
    and check that the band on the GPA100's display (lower-right corner) follows.
 
 The app remembers the amp and reconnects to it at the next start.
@@ -146,6 +150,30 @@ frequency only every 500 ms, to keep the load on rigctld down.
 Replies from rigctld that take a second or more are logged as
 `rigctld slow: 'f' took 1.4 s`. The app waits up to 10 s for a reply before it
 reconnects to rigctld.
+
+### Radio doesn't answer (timeouts)
+
+If the log shows `Communication timed out` and the status stays **not
+connected**, while the model, port and baud are right, the cable is the usual
+cause. Many radios and USB-serial cables (CH340, CP210x, PL2303 and some FTDI
+leads) carry only TX, RX and ground, but some Hamlib rig profiles ask for
+RTS/CTS hardware handshake. The Kenwood TS-590S profile, which the FX4CR and
+other Kenwood-style radios use, is one of them.
+
+Tick **USB-serial cable (no handshake)** in rigctld settings and click
+**Apply & restart**. That adds this to rigctld's command line:
+
+```
+--set-conf=serial_handshake=None,rts_state=OFF,dtr_state=OFF
+```
+
+which turns the handshake off and holds RTS and DTR low (on some radios those
+lines key the transmitter or reset the CAT port). **Test connection** tries
+this for you when the first attempt fails. When the selected port is one of
+those chips, the settings show a reminder.
+
+If that doesn't help, check the baud rate in the radio's menu and that no
+other program (WSJT-X, the radio maker's software) has the port open.
 
 ## Settings file
 

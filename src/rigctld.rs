@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
 use crate::config::RigctldConfig;
-use crate::state::{RigState, Shared};
+use crate::state::{RigState, RigTest, Shared};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// rigctld serves one request at a time on the radio's serial port, so while
@@ -28,6 +28,69 @@ pub enum RigCommand {
     /// Apply new settings: stop rigctld (if managed), then start again.
     Restart(RigctldConfig),
     Stop,
+    /// Stop rigctld, ask the radio for its frequency with these settings
+    /// (and again without handshake if that fails), then carry on as before.
+    Test(RigctldConfig),
+}
+
+/// How long one `rigctl` attempt may take. Hamlib retries a silent radio for
+/// several seconds before it gives up.
+const TEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Runs `rigctl ... f` once and returns the frequency the radio reported.
+async fn rigctl_freq(cfg: &RigctldConfig) -> Result<u64> {
+    let program = crate::config::rigctl_program(&cfg.path);
+    let mut cmd = Command::new(&program);
+    cmd.args(cfg.radio_args()).arg("f");
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let child = cmd
+        .spawn()
+        .with_context(|| format!("could not start '{}' (is Hamlib installed?)", program.display()))?;
+    let out = timeout(TEST_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| anyhow::anyhow!("no answer within {} s", TEST_TIMEOUT.as_secs()))??;
+    parse_rigctl_freq(&String::from_utf8_lossy(&out.stdout))
+        .filter(|_| out.status.success())
+        .ok_or_else(|| {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let why = stderr.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("no reply");
+            anyhow::anyhow!("{why} ({})", out.status)
+        })
+}
+
+/// The frequency in `rigctl f` output: the first line that is a number.
+fn parse_rigctl_freq(stdout: &str) -> Option<u64> {
+    stdout
+        .lines()
+        .find_map(|l| l.trim().parse::<f64>().ok())
+        .filter(|hz| *hz > 0.0)
+        .map(|hz| hz.round() as u64)
+}
+
+/// Tests the radio connection, trying without handshake if the settings as
+/// given get no answer. The serial port must be free.
+async fn test_connection(cfg: &RigctldConfig, shared: &Shared) -> RigTest {
+    shared.log(format!("testing the radio on {} @ {} baud...", cfg.serial_port, cfg.baud));
+    let first = match rigctl_freq(cfg).await {
+        Ok(hz) => return RigTest::Answered { hz, needs_no_handshake: false },
+        Err(e) => e,
+    };
+    shared.log(format!("radio test failed: {first:#}"));
+    if cfg.no_handshake || cfg.serial_port.trim().is_empty() {
+        return RigTest::Failed(format!("{first:#}"));
+    }
+    shared.log("trying again with handshake, RTS and DTR off...");
+    let retry = RigctldConfig { no_handshake: true, ..cfg.clone() };
+    match rigctl_freq(&retry).await {
+        Ok(hz) => RigTest::Answered { hz, needs_no_handshake: true },
+        Err(e) => {
+            shared.log(format!("radio test without handshake failed too: {e:#}"));
+            RigTest::Failed(format!("{first:#}"))
+        }
+    }
 }
 
 pub struct RigctldClient {
@@ -88,13 +151,13 @@ impl RigctldClient {
 fn spawn_rigctld(cfg: &RigctldConfig, shared: &Shared) -> Result<Child> {
     let program = crate::config::rigctld_program(&cfg.path);
     let mut cmd = Command::new(&program);
-    cmd.arg("-m").arg(cfg.model.to_string());
-    if !cfg.serial_port.trim().is_empty() {
-        cmd.arg("-r").arg(cfg.serial_port.trim());
-        cmd.arg("-s").arg(cfg.baud.to_string());
-    }
+    let mut args = cfg.radio_args();
+    // Our listen address goes before the extra arguments, as it always has.
+    let extra = cfg.extra_args.split_whitespace().count();
+    let tail = args.split_off(args.len() - extra);
+    cmd.args(args);
     cmd.arg("-T").arg(&cfg.host).arg("-t").arg(cfg.port.to_string());
-    cmd.args(cfg.extra_args.split_whitespace());
+    cmd.args(tail);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     cmd.kill_on_drop(true);
     #[cfg(windows)]
@@ -113,11 +176,12 @@ fn spawn_rigctld(cfg: &RigctldConfig, shared: &Shared) -> Result<Child> {
         });
     }
     shared.log(format!(
-        "started {} (model {}, {} @ {} baud, listening on {}:{})",
+        "started {} (model {}, {} @ {} baud{}, listening on {}:{})",
         program.display(),
         cfg.model,
         cfg.serial_port,
         cfg.baud,
+        if cfg.no_handshake && !cfg.serial_port.trim().is_empty() { ", no handshake" } else { "" },
         cfg.host,
         cfg.port
     ));
@@ -180,6 +244,19 @@ pub async fn run(
                 match cmd {
                     None => return,
                     Some(RigCommand::Stop) => stopped = true,
+                    Some(RigCommand::Test(test_cfg)) => {
+                        shared.lock().rig_test = RigTest::Running;
+                        // Let the OS release the serial port rigctld had open.
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        let result = test_connection(&test_cfg, &shared).await;
+                        if let RigTest::Answered { hz, .. } = &result {
+                            shared.log(format!("radio answered: {hz} Hz"));
+                        }
+                        shared.lock().rig_test = result;
+                        // Pick up again with the applied settings.
+                        last_error.clear();
+                        next_attempt = Instant::now();
+                    }
                     Some(RigCommand::Restart(new_cfg)) => {
                         cfg = new_cfg;
                         stopped = false;
@@ -282,6 +359,14 @@ pub async fn run(
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn reads_rigctl_output() {
+        assert_eq!(parse_rigctl_freq("7105000\n"), Some(7_105_000));
+        assert_eq!(parse_rigctl_freq("Opened rig model 2031\n14074000.000000\n"), Some(14_074_000));
+        assert_eq!(parse_rigctl_freq(""), None);
+        assert_eq!(parse_rigctl_freq("get_freq: error = Communication timed out\n"), None);
+    }
 
     #[test]
     fn freq_poll_schedule() {
