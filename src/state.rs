@@ -11,6 +11,18 @@ pub struct RigState {
     pub ptt: bool,
 }
 
+/// Result of the "Test connection" button.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum RigTest {
+    #[default]
+    Idle,
+    Running,
+    /// The radio reported this frequency. `needs_no_handshake`: only after
+    /// handshake, RTS and DTR were turned off.
+    Answered { hz: u64, needs_no_handshake: bool },
+    Failed(String),
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum AmpLink {
     #[default]
@@ -35,6 +47,7 @@ pub struct FoundDevice {
 pub struct Status {
     pub rigctld_running: bool,
     pub rig: RigState,
+    pub rig_test: RigTest,
     pub amp: AmpLink,
     pub amp_handshake: bool,
     pub last_sent_hz: Option<u64>,

@@ -26,6 +26,10 @@ pub struct RigctldConfig {
     /// Address rigctld listens on, and that we (and WSJT-X, VarAC...) connect to.
     pub host: String,
     pub port: u16,
+    /// The radio's USB-serial cable has no RTS/CTS handshake lines (CH340,
+    /// many FTDI and CP210x leads): tell Hamlib not to use them. See
+    /// [`NO_HANDSHAKE_CONF`].
+    pub no_handshake: bool,
     /// Extra arguments for rigctld, split on whitespace.
     pub extra_args: String,
     pub poll_ms: u64,
@@ -41,9 +45,34 @@ impl Default for RigctldConfig {
             baud: 38_400,
             host: "127.0.0.1".into(),
             port: 4532,
+            no_handshake: false,
             extra_args: String::new(),
             poll_ms: 250,
         }
+    }
+}
+
+/// Hamlib settings for a cable without handshake lines. Some rig profiles (the
+/// Kenwood TS-590S, used for the FX4CR and similar radios, among them) ask for
+/// RTS/CTS flow control; through a cable that lacks those lines every command
+/// then times out. Holding RTS and DTR low also keeps them from keying or
+/// resetting radios that read them.
+pub const NO_HANDSHAKE_CONF: &str = "--set-conf=serial_handshake=None,rts_state=OFF,dtr_state=OFF";
+
+impl RigctldConfig {
+    /// Arguments that open the radio, shared by rigctld and rigctl: model,
+    /// serial port and baud, the no-handshake settings, then the extra arguments.
+    pub fn radio_args(&self) -> Vec<String> {
+        let mut args = vec!["-m".to_owned(), self.model.to_string()];
+        let port = self.serial_port.trim();
+        if !port.is_empty() {
+            args.extend(["-r".to_owned(), port.to_owned(), "-s".to_owned(), self.baud.to_string()]);
+            if self.no_handshake {
+                args.push(NO_HANDSHAKE_CONF.to_owned());
+            }
+        }
+        args.extend(self.extra_args.split_whitespace().map(str::to_owned));
+        args
     }
 }
 
@@ -66,6 +95,17 @@ pub fn rigctld_program(path: &str) -> PathBuf {
         }
     }
     PathBuf::from(if path.is_empty() { "rigctld" } else { path })
+}
+
+/// The `rigctl` that goes with the configured rigctld: the one in the same
+/// folder when there is one, otherwise `rigctl` from PATH.
+pub fn rigctl_program(rigctld_path: &str) -> PathBuf {
+    let rigctld = rigctld_program(rigctld_path);
+    let name = if cfg!(windows) { "rigctl.exe" } else { "rigctl" };
+    match rigctld.parent().filter(|d| !d.as_os_str().is_empty()) {
+        Some(dir) if dir.join(name).is_file() => dir.join(name),
+        _ => PathBuf::from(name),
+    }
 }
 
 fn is_bare_rigctld(path: &str) -> bool {
@@ -146,5 +186,29 @@ mod tests {
         assert_eq!(rigctld_program(""), PathBuf::from("rigctld"));
         assert!(is_bare_rigctld("RIGCTLD.EXE"));
         assert!(!is_bare_rigctld("rigctld-4.6"));
+    }
+
+    #[test]
+    fn no_handshake_adds_set_conf() {
+        let mut cfg = RigctldConfig {
+            model: 2031,
+            serial_port: "COM8".into(),
+            baud: 115_200,
+            extra_args: " -vv ".into(),
+            ..RigctldConfig::default()
+        };
+        assert_eq!(cfg.radio_args(), ["-m", "2031", "-r", "COM8", "-s", "115200", "-vv"]);
+        cfg.no_handshake = true;
+        assert_eq!(cfg.radio_args(), ["-m", "2031", "-r", "COM8", "-s", "115200", NO_HANDSHAKE_CONF, "-vv"]);
+        // Without a serial port (network rigs) there is nothing to hand-shake.
+        cfg.serial_port.clear();
+        assert_eq!(cfg.radio_args(), ["-m", "2031", "-vv"]);
+    }
+
+    #[test]
+    fn old_config_files_still_load() {
+        let cfg: Config = toml::from_str("[rigctld]\nmodel = 2031\n").unwrap();
+        assert!(!cfg.rigctld.no_handshake);
+        assert_eq!(cfg.rigctld.model, 2031);
     }
 }

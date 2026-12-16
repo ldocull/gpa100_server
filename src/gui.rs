@@ -8,7 +8,7 @@ use crate::band;
 use crate::config::{Config, ThemeChoice};
 use crate::discover::{self, PortInfo, RigModel};
 use crate::rigctld::RigCommand;
-use crate::state::{AmpLink, Shared};
+use crate::state::{AmpLink, RigTest, Shared};
 
 pub struct App {
     _runtime: tokio::runtime::Runtime,
@@ -127,9 +127,9 @@ impl App {
     }
 
     fn rig_section(&mut self, ui: &mut egui::Ui) {
-        let (running, connected) = {
+        let (running, connected, rig_test) = {
             let s = self.shared.lock();
-            (s.rigctld_running, s.rig.connected)
+            (s.rigctld_running, s.rig.connected, s.rig_test.clone())
         };
         ui.horizontal(|ui| {
             ui.strong("Radio (Hamlib rigctld)");
@@ -231,6 +231,32 @@ impl App {
                         });
                 });
                 ui.end_row();
+                ui.label("");
+                ui.add_enabled_ui(d.manage, |ui| {
+                    ui.checkbox(&mut d.no_handshake, "USB-serial cable (no handshake)").on_hover_text(format!(
+                        "For cables and radios without RTS/CTS lines, such as CH340 leads\n\
+                         (FX4CR and other Kenwood-style radios). Turns off Hamlib's handshake\n\
+                         and holds RTS and DTR low, by adding\n{}",
+                        crate::config::NO_HANDSHAKE_CONF
+                    ));
+                });
+                ui.end_row();
+                let port_desc = ports
+                    .iter()
+                    .find(|p| p.name == d.serial_port)
+                    .map(|p| p.description.as_str())
+                    .unwrap_or_default();
+                if d.manage && !d.no_handshake && is_basic_usb_serial(port_desc) {
+                    ui.label("");
+                    ui.label(
+                        RichText::new(format!(
+                            "{} is a {port_desc} adapter. If the radio doesn't answer, tick the box above or press Test connection.",
+                            d.serial_port
+                        ))
+                        .weak(),
+                    );
+                    ui.end_row();
+                }
                 ui.add_enabled_ui(d.manage, |ui| ui.label("Extra arguments"));
                 ui.add_enabled(d.manage, egui::TextEdit::singleline(&mut d.extra_args).hint_text("e.g. --set-conf=dtr_state=OFF"));
                 ui.end_row();
@@ -254,10 +280,25 @@ impl App {
                 if ui.button("Stop").clicked() {
                     let _ = self.rig_cmds.send(RigCommand::Stop);
                 }
+                let can_test = self.rig_draft.manage
+                    && !self.rig_draft.serial_port.trim().is_empty()
+                    && rig_test != RigTest::Running;
+                if ui
+                    .add_enabled(can_test, egui::Button::new("Test connection"))
+                    .on_hover_text(
+                        "Stops rigctld, asks the radio for its frequency with the settings above\n\
+                         (and again with handshake off if that fails), then starts rigctld again.",
+                    )
+                    .clicked()
+                {
+                    self.shared.lock().rig_test = RigTest::Running;
+                    let _ = self.rig_cmds.send(RigCommand::Test(self.rig_draft.clone()));
+                }
                 if self.rig_draft != self.config.rigctld {
                     ui.label(RichText::new("unsaved changes").color(warn_color(ui)));
                 }
             });
+            self.rig_test_result(ui, &rig_test);
             ui.label(
                 RichText::new(format!(
                     "Point WSJT-X, VarAC etc. at rig \"Hamlib NET rigctl\", server {}:{}.",
@@ -268,6 +309,50 @@ impl App {
         });
         if reload_models {
             self.load_models(ui.ctx().clone());
+        }
+    }
+
+    fn rig_test_result(&mut self, ui: &mut egui::Ui, test: &RigTest) {
+        match test {
+            RigTest::Idle => {}
+            RigTest::Running => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Testing the radio connection (up to 40 s)...");
+                });
+            }
+            RigTest::Answered { hz, needs_no_handshake: false } => {
+                ui.label(
+                    RichText::new(format!("✔ The radio answered: {} MHz.", band::format_hz(*hz)))
+                        .color(Color32::from_rgb(40, 170, 80)),
+                );
+            }
+            RigTest::Answered { hz, needs_no_handshake: true } => {
+                ui.label(
+                    RichText::new(format!(
+                        "✔ The radio answered ({} MHz), but only with handshake, RTS and DTR off.",
+                        band::format_hz(*hz)
+                    ))
+                    .color(Color32::from_rgb(40, 170, 80)),
+                );
+                if ui.button("Use \"USB-serial cable (no handshake)\" and apply").clicked() {
+                    self.rig_draft.no_handshake = true;
+                    self.config.rigctld = self.rig_draft.clone();
+                    self.save();
+                    let _ = self.rig_cmds.send(RigCommand::Restart(self.config.rigctld.clone()));
+                    self.shared.lock().rig_test = RigTest::Idle;
+                }
+            }
+            RigTest::Failed(e) => {
+                ui.label(RichText::new(format!("✘ The radio didn't answer: {e}")).color(warn_color(ui)));
+                ui.label(
+                    RichText::new(
+                        "Check the rig model, the port, and that the baud matches the radio's menu. \
+                         Close other programs that use the port. The log has details.",
+                    )
+                    .weak(),
+                );
+            }
         }
     }
 
@@ -388,6 +473,12 @@ fn apply_theme(ctx: &egui::Context, theme: ThemeChoice) {
         ThemeChoice::Light => egui::ThemePreference::Light,
         ThemeChoice::Dark => egui::ThemePreference::Dark,
     });
+}
+
+/// USB-serial chips whose cables usually carry only TX, RX and ground.
+fn is_basic_usb_serial(description: &str) -> bool {
+    let d = description.to_ascii_uppercase();
+    ["CH340", "CH341", "CH343", "CH9102", "PL2303", "CP210"].iter().any(|chip| d.contains(chip))
 }
 
 fn warn_color(ui: &egui::Ui) -> Color32 {
