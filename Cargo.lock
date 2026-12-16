@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "gpa100_server"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "anyhow",
  "btleplug",

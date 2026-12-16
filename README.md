@@ -166,6 +166,10 @@ for example for a portable install.
 - **Log file:** every run writes `%APPDATA%\gpa100_server\config\gpa100_server.log`
   (the previous run's is `gpa100_server.old.log`). Send it along when you ask
   for help.
+- **Window never appears (graphics hang):** on some PCs DirectX 12/Vulkan
+  neither works nor fails. If no window shows within 20 seconds, the app
+  restarts itself with OpenGL and remembers that choice (in the file
+  `use-opengl` next to the log; delete it to try DirectX again).
 - **Force a renderer:** set the environment variable `GPA100_RENDERER` to `glow`
   (OpenGL) or `wgpu` (DirectX 12/Vulkan).
 - **"Windows protected your PC":** the setup isn't code-signed yet. Click
