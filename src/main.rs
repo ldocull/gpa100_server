@@ -10,6 +10,9 @@ mod gui;
 mod rigctld;
 mod state;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
 use tokio::sync::{mpsc, watch};
 
 use crate::config::Config;
@@ -104,18 +107,73 @@ fn startup_failed(msg: &str) {
 }
 
 /// The renderers to try, in order. `GPA100_RENDERER=glow` (OpenGL) or
-/// `GPA100_RENDERER=wgpu` (DirectX 12 / Vulkan) forces one.
+/// `GPA100_RENDERER=wgpu` (DirectX 12 / Vulkan) forces one. Without it, the
+/// renderer remembered after a hang (see [`watch_startup`]) goes first.
 fn renderers() -> Vec<eframe::Renderer> {
     use eframe::Renderer::{Glow, Wgpu};
-    match std::env::var("GPA100_RENDERER")
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
+    match std::env::var("GPA100_RENDERER").unwrap_or_default().to_ascii_lowercase().as_str() {
         "glow" | "opengl" | "gl" => vec![Glow],
         "wgpu" => vec![Wgpu],
+        _ if remembered_glow() => vec![Glow, Wgpu],
         _ => vec![Wgpu, Glow],
     }
+}
+
+/// Marks this PC as one where wgpu hangs, so later starts go straight to OpenGL.
+/// Delete it to try wgpu again.
+fn renderer_marker() -> Option<std::path::PathBuf> {
+    Config::path().map(|p| p.with_file_name("use-opengl"))
+}
+
+fn remembered_glow() -> bool {
+    renderer_marker().is_some_and(|p| p.exists())
+}
+
+/// Set by the GUI when it has drawn its first frame.
+static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
+
+/// Called by the GUI on every frame; logs the first one.
+pub fn frame_shown() {
+    if !FIRST_FRAME.swap(true, Ordering::SeqCst) {
+        tracing::info!("window is up");
+    }
+}
+
+/// How long the window may take to draw its first frame before wgpu counts as hung.
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Starts the radio and amp tasks once the window has drawn its first frame.
+///
+/// On some PCs (old or generic graphics drivers) wgpu neither works nor fails:
+/// the window never appears. When `restart_with_glow` is set and no frame comes
+/// within [`FIRST_FRAME_TIMEOUT`], this remembers to use OpenGL from now on and
+/// restarts the app. Nothing has been started yet (rigctld included), so
+/// leaving the hung process is safe.
+fn watch_startup(start_tasks: impl FnOnce() + Send + 'static, restart_with_glow: bool) {
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        while !FIRST_FRAME.load(Ordering::SeqCst) {
+            if restart_with_glow && started.elapsed() > FIRST_FRAME_TIMEOUT {
+                tracing::warn!(
+                    "no window after {} s with wgpu: restarting with OpenGL, and using it from now on",
+                    FIRST_FRAME_TIMEOUT.as_secs()
+                );
+                if let Some(marker) = renderer_marker() {
+                    let _ = std::fs::write(&marker, "wgpu hung at startup on this PC; delete this file to try it again\n");
+                }
+                match std::env::current_exe() {
+                    Ok(exe) => match std::process::Command::new(exe).env("GPA100_RENDERER", "glow").spawn() {
+                        Ok(_) => std::process::exit(0),
+                        Err(e) => startup_failed(&format!("Could not restart with OpenGL: {e}")),
+                    },
+                    Err(e) => startup_failed(&format!("Could not restart with OpenGL: {e}")),
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        start_tasks();
+    });
 }
 
 /// What the GUI is built from. Kept aside so a second renderer can be tried
@@ -156,14 +214,22 @@ fn main() {
     let (rig_cmd_tx, rig_cmd_rx) = mpsc::unbounded_channel();
     let (amp_cmd_tx, amp_cmd_rx) = mpsc::unbounded_channel();
 
-    runtime.spawn(rigctld::run(
-        config.rigctld.clone(),
-        report_ptt_rx,
-        shared.clone(),
-        rig_tx,
-        rig_cmd_rx,
-    ));
-    runtime.spawn(amp::run(config.amp.clone(), shared.clone(), rig_rx, amp_cmd_rx));
+    let order = renderers();
+    let handle = runtime.handle().clone();
+    let (task_shared, task_config) = (shared.clone(), config.clone());
+    watch_startup(
+        move || {
+            handle.spawn(rigctld::run(
+                task_config.rigctld.clone(),
+                report_ptt_rx,
+                task_shared.clone(),
+                rig_tx,
+                rig_cmd_rx,
+            ));
+            handle.spawn(amp::run(task_config.amp, task_shared, rig_rx, amp_cmd_rx));
+        },
+        order.first() == Some(&eframe::Renderer::Wgpu) && order.len() > 1,
+    );
 
     let parts = std::cell::RefCell::new(Some(Parts {
         runtime,
@@ -176,7 +242,7 @@ fn main() {
 
     let title = format!("WR9R GPA100 Server v{}", env!("CARGO_PKG_VERSION"));
     let mut errors = Vec::new();
-    for renderer in renderers() {
+    for renderer in order {
         let mut viewport = eframe::egui::ViewportBuilder::default()
             .with_title(&title)
             .with_inner_size([560.0, 640.0])

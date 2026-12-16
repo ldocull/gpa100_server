@@ -363,6 +363,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        crate::frame_shown();
         let ctx = ui.ctx().clone();
         self.poll_models();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
