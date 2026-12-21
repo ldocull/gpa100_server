@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Band buttons</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #14100f);
+  --ink: light-dark(#1a1413, #f6efec);
+  --soft: light-dark(#665a57, #b5a7a2);
+  --key: light-dark(#efe9e7, #2a2321);
+  --line: light-dark(#8d7f7b, #7b6c67);
+  --on: light-dark(#b3261e, #e5483d);
+  --on-ink: #ffffff;
+}
+* { box-sizing: border-box; min-width: 0; }
+body {
+  margin: 0 auto; max-width: 560px; padding: 16px 16px 40px;
+  background: var(--bg); color: var(--ink);
+  font: 16px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+h1 { font-size: 1.25rem; margin: 0; }
+button, input { font: inherit; color: inherit; }
+button {
+  min-height: 48px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--key); padding: 8px 14px; cursor: pointer; touch-action: manipulation;
+}
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid var(--on); outline-offset: 2px; }
+#freq { font-size: 2.6rem; font-weight: 700; line-height: 1.1; margin: 14px 0 2px; font-variant-numeric: tabular-nums; }
+#note { color: var(--soft); margin: 0 0 14px; min-height: 1.45em; }
+#bands { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+#bands button { min-height: 76px; font-size: 1.5rem; font-weight: 700; padding: 6px; }
+#bands small { display: block; font-size: .85rem; font-weight: 400; }
+#bands [aria-pressed=true] { background: var(--on); border-color: var(--on); color: var(--on-ink); }
+form { display: flex; gap: 10px; margin-top: 14px; align-items: end; }
+form label { flex: 1; font-size: .9rem; color: var(--soft); }
+input[type=text] {
+  display: block; width: 100%; min-height: 48px; margin-top: 4px; padding: 8px 12px; font-size: 1.1rem;
+  color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+}
+.dev { display: flex; gap: 12px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+.dev:first-of-type { margin-top: 18px; }
+.dev div { flex: 1; }
+.dev p { margin: 0; color: var(--soft); font-size: .95rem; overflow-wrap: anywhere; }
+.dev[data-state=on] strong::after { content: " connected"; color: var(--on); }
+.dev button { min-width: 116px; }
+.check { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: .95rem; }
+.check input { width: 22px; height: 22px; accent-color: var(--on); }
+#warn { border: 2px solid var(--on); border-radius: 10px; padding: 12px; margin: 14px 0; }
+details { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 10px; }
+summary { cursor: pointer; min-height: 32px; }
+pre { font-size: .8rem; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--key); padding: 10px; border-radius: 10px; }
+</style>
+</head>
+<body>
+<h1>Band buttons</h1>
+<div id="warn" role="alert" hidden>
+  This browser can't use Bluetooth. On an iPhone, open this page in
+  <a href="https://apps.apple.com/app/id1492822055">Bluefy</a> (free). On a PC, use Chrome or Edge.
+</div>
+
+<div id="freq" aria-live="polite">No band</div>
+<p id="note" aria-live="polite">Connect, then pick a band. Don't change bands while transmitting.</p>
+
+<div id="bands"></div>
+
+<form id="other">
+  <label>Exact frequency, MHz
+    <input id="mhz" type="text" inputmode="decimal" autocomplete="off" placeholder="14.200">
+  </label>
+  <button>Send</button>
+</form>
+
+<section class="dev" id="amp"><div><strong>GPA100 amp</strong><p></p></div><button>Connect</button></section>
+<section class="dev" id="tuner"><div><strong>ATU-100 tuner</strong><p></p></div><button>Connect</button></section>
+<label class="check"><input type="checkbox" id="all"> Not in the list? Show every Bluetooth device</label>
+
+<details>
+  <summary>Bluetooth log</summary>
+  <button id="copy" type="button">Copy log</button>
+  <pre id="log"></pre>
+</details>
+
+<script>
+"use strict";
+// Band buttons for the Xiegu GPA100 and the ATU-100 (Bluetooth build).
+//
+// Both are BLE peripherals with service FFE0 / characteristic FFE1 and expect
+// to hear from an Icom IC-705 over CI-V. This page plays the radio: it pushes
+// the frequency to both and answers what they ask, like gpa100_server
+// (src/civ.rs) does. The tuner also talks plain text lines on the same
+// characteristic (esp32/src/lines.rs).
+
+const SERVICE = 0xFFE0, CHAR = 0xFFE1;
+const RADIO = 0xA4, CONTROLLER = 0xE0;
+const CONNECT_TIMEOUT = 15000, RETRY_MIN = 2000, RETRY_MAX = 15000;
+
+// Edges match band.rs / tune_memory.rs. hz is what the button sends.
+const BANDS = [
+  { name: "160m", low: 1800000, high: 2000000, hz: 1840000 },
+  { name: "80m", low: 3500000, high: 4000000, hz: 3573000 },
+  { name: "60m", low: 5250000, high: 5450000, hz: 5357000 },
+  { name: "40m", low: 7000000, high: 7300000, hz: 7074000 },
+  { name: "30m", low: 10100000, high: 10150000, hz: 10136000 },
+  { name: "20m", low: 14000000, high: 14350000, hz: 14074000 },
+  { name: "17m", low: 18068000, high: 18168000, hz: 18100000 },
+  { name: "15m", low: 21000000, high: 21450000, hz: 21074000 },
+  { name: "12m", low: 24890000, high: 24990000, hz: 24915000 },
+  { name: "10m", low: 28000000, high: 29700000, hz: 28074000 },
+  { name: "6m", low: 50000000, high: 54000000, hz: 50313000 },
+];
+
+const $ = id => document.getElementById(id);
+const bandOf = hz => BANDS.find(b => hz >= b.low && hz <= b.high);
+const mhz = hz => (hz / 1e6).toFixed(6).replace(/0{1,3}$/, "");
+const hex = bytes => [...bytes].map(b => b.toString(16).padStart(2, "0")).join(" ").toUpperCase();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------------------------------------------------------------- CI-V
+
+function freqFrame(to, hz) {
+  const f = [0xFE, 0xFE, to, RADIO, 0x03];
+  for (let i = 0, v = hz; i < 5; i++) {
+    const pair = v % 100;
+    f.push((Math.floor(pair / 10) << 4) | pair % 10);
+    v = Math.floor(v / 100);
+  }
+  return [...f, 0xFD];
+}
+
+/** The frames an IC-705 would answer with. Always reports "receiving":
+ *  the amp must be keyed by its KEY jack, never from here. */
+function replies(f, hz) {
+  if (f[1] === 0xF1 && f[2] === 0x00) {                    // pairing handshake
+    if (f[3] === 0x61 || f[3] === 0x62) return [[0xFE, 0xF1, 0x00, f[3], 0xFD]];
+    if (f[3] === 0x63) return [[0xFE, 0xF1, 0x00, 0x63, 0x01, 0xFD], [0xFE, 0xF1, 0x00, 0x64, 0xFD]];
+    return [];
+  }
+  if (f[1] !== 0xFE || (f[2] !== RADIO && f[2] !== 0x00)) return [];
+  const from = f[3], ask = hex(f.slice(4));
+  if (ask === "03 FD") return hz ? [freqFrame(from, hz)] : [];
+  if (ask === "1C 00 FD") return [[0xFE, 0xFE, from, RADIO, 0x1C, 0x00, 0x00, 0xFD]];
+  if (ask === "19 00 FD") return [[0xFE, 0xFE, from, RADIO, 0x19, 0x00, RADIO, 0xFD]];
+  return [];
+}
+
+/** Splits notifications into CI-V frames and text lines. Either may arrive
+ *  in pieces. */
+class Rx {
+  civ = null; text = "";
+  push(bytes) {
+    const out = [];
+    for (const b of bytes) {
+      if (this.civ) {
+        this.civ.push(b);
+        if (b === 0xFD) { out.push({ frame: this.civ }); this.civ = null; }
+        else if (this.civ.length > 64) this.civ = null;
+      } else if (b === 0xFE) this.civ = [b];
+      else if (b === 10 || b === 13) {
+        if (this.text) out.push({ line: this.text });
+        this.text = "";
+      } else if (this.text.length < 512) this.text += String.fromCharCode(b);
+    }
+    return out;
+  }
+}
+
+// ---------------------------------------------------------------- links
+
+let current = null;      // Hz last chosen; null until a button is pressed
+
+class Link {
+  constructor(id, label, filters) {
+    Object.assign(this, { id, label, filters, device: null, ch: null, wanted: false, busy: false, detail: "" });
+    this.el = $(id);
+    this.button = this.el.querySelector("button");
+    this.button.onclick = () => this.wanted ? this.stop() : this.choose();
+    this.show("Not connected");
+  }
+
+  show(text) {
+    this.el.dataset.state = this.ch ? "on" : this.wanted ? "wait" : "off";
+    this.el.querySelector("p").textContent = text;
+    this.button.textContent = this.wanted ? "Disconnect" : "Connect";
+  }
+
+  async choose() {
+    this.button.disabled = true;
+    try {
+      const device = await navigator.bluetooth.requestDevice($("all").checked
+        ? { acceptAllDevices: true, optionalServices: [SERVICE] }
+        : { filters: this.filters, optionalServices: [SERVICE] });
+      const other = links.find(l => l !== this && l.device && l.device.id === device.id && l.wanted);
+      if (other) { this.show(`That one is already connected as the ${other.label}.`); return; }
+      const isTuner = /^ATU/i.test(device.name || ""), isAmp = /GPA|^XG/i.test(device.name || "");
+      if (this.id === "amp" ? isTuner : isAmp) {
+        this.show(`"${device.name}" is the ${isTuner ? "tuner" : "amp"}. Use the other Connect button.`);
+        return;
+      }
+      if (this.device !== device) {
+        this.device = device;
+        device.addEventListener("gattserverdisconnected", () => {
+          if (this.device !== device) return;
+          log(this, "link dropped");
+          this.ch = null;
+          this.run();
+        });
+      }
+      this.wanted = true;
+      this.run();
+    } catch (e) {
+      log(this, `choose: ${e.name}: ${e.message}`);
+      this.show(e.name === "NotFoundError" ? "No device chosen" : `Couldn't open the device list: ${e.message}`);
+    } finally {
+      this.button.disabled = false;
+    }
+  }
+
+  stop() {
+    this.wanted = false;
+    this.ch = null;
+    try { this.device.gatt.disconnect(); } catch { /* already gone */ }
+    this.show("Not connected");
+  }
+
+  /** Connect, and keep trying until connected or told to stop. */
+  async run() {
+    if (this.busy) return;
+    this.busy = true;
+    let wait = RETRY_MIN;
+    while (this.wanted && !this.ch) {
+      this.show("Connecting…");
+      try {
+        await this.open();
+      } catch (e) {
+        log(this, `connect: ${e.name || "Error"}: ${e.message || e}`);
+        try { this.device.gatt.disconnect(); } catch { /* not connected */ }
+        if (!this.wanted) break;
+        this.show("No answer, trying again. Is it on, and free of other apps?");
+        await sleep(wait);
+        wait = Math.min(wait * 2, RETRY_MAX);
+      }
+    }
+    this.busy = false;
+  }
+
+  async open() {
+    let late = false, timer;
+    const timeout = new Promise((_, no) => timer = setTimeout(() => { late = true; no(new Error("timed out")); }, CONNECT_TIMEOUT));
+    const attempt = (async () => {
+      const server = await this.device.gatt.connect();
+      const service = await server.getPrimaryService(SERVICE);
+      const ch = await service.getCharacteristic(CHAR);
+      if (late || !this.wanted) return null;
+      const rx = new Rx();
+      this.queue = Promise.resolve();
+      // Listen before subscribing: the tuner greets as soon as we subscribe.
+      if (this.unlisten) this.unlisten();
+      const onValue = e => {
+        const v = e.target.value;
+        this.received(ch, rx.push(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)));
+      };
+      ch.addEventListener("characteristicvaluechanged", onValue);
+      this.unlisten = () => ch.removeEventListener("characteristicvaluechanged", onValue);
+      await ch.startNotifications();
+      return ch;
+    })();
+    attempt.catch(() => {});
+    let ch;
+    try { ch = await Promise.race([attempt, timeout]); } finally { clearTimeout(timer); }
+    if (!this.wanted) { try { this.device.gatt.disconnect(); } catch { /* gone */ } return; }
+    if (!ch || !this.device.gatt.connected) throw new Error("link dropped while connecting");
+    this.ch = ch;
+    this.detail = "";
+    log(this, `connected to ${this.device.name || "unnamed device"}`);
+    this.show("Ready. Pick a band.");
+    if (current) this.sendFrequency();
+    if (this.id === "tuner") { this.sendLine("WATCH ON"); this.sendLine("STATUS"); }
+  }
+
+  /** Writes go out one at a time: Web Bluetooth refuses overlapping ones. */
+  write(ch, bytes) {
+    const job = this.queue.then(async () => {
+      const data = new Uint8Array(bytes), p = ch.properties || {};
+      if (p.writeWithoutResponse && ch.writeValueWithoutResponse) await ch.writeValueWithoutResponse(data);
+      else if (ch.writeValueWithResponse) await ch.writeValueWithResponse(data);
+      else await ch.writeValue(data);
+      log(this, `→ ${bytes[0] === 0xFE ? hex(bytes) : String.fromCharCode(...bytes).trim()}`);
+    });
+    this.queue = job.catch(e => log(this, `write failed: ${e.name}: ${e.message}`));
+    return job;
+  }
+
+  sendLine(text) {
+    if (this.ch) this.write(this.ch, [...text + "\n"].map(c => c.charCodeAt(0))).catch(() => {});
+  }
+
+  async sendFrequency() {
+    const hz = current;
+    if (!this.ch || !hz) return;
+    try {
+      await this.write(this.ch, freqFrame(CONTROLLER, hz));
+      if (hz === current && this.ch) this.show(this.detail || `Sent ${mhz(hz)} MHz`);
+    } catch (e) {
+      if (this.ch) this.show(`Not sent: ${e.message}. Press the band again.`);
+    }
+  }
+
+  received(ch, items) {
+    for (const { frame, line } of items) {
+      log(this, `← ${frame ? hex(frame) : line}`);
+      if (frame) for (const r of replies(frame, current)) this.write(ch, r).catch(() => {});
+      else if (line.startsWith("STATUS ")) this.status(line);
+    }
+  }
+
+  /** The tuner's STATUS line says which band it has and what it measures. */
+  status(line) {
+    const s = Object.fromEntries(line.split(" ").slice(1).map(p => p.split("=")));
+    const band = s.band && s.band !== "none" ? `On ${s.band}` : "No band yet";
+    this.detail = s.tuner !== "1" ? `${band}. The tuner board isn't answering its module.`
+      : `${band}, SWR ${s.swr}, ${s.power} W${s.tuning === "1" ? ", tuning" : ""}${s.bypass === "1" ? ", bypassed" : ""}`;
+    if (this.ch) this.show(this.detail);
+  }
+}
+
+const links = [];
+
+// ---------------------------------------------------------------- page
+
+const lines = [];
+function log(link, text) {
+  const d = new Date();
+  lines.push(`${d.toTimeString().slice(0, 8)} ${link.id}: ${text}`);
+  if (lines.length > 300) lines.shift();
+  if ($("log").closest("details").open) $("log").textContent = lines.join("\n");
+}
+
+function setFrequency(hz) {
+  current = hz;
+  const band = bandOf(hz);
+  $("freq").textContent = `${band.name}  ${mhz(hz)}`;
+  for (const b of $("bands").children) b.setAttribute("aria-pressed", b.dataset.band === band.name);
+  const up = links.filter(l => l.ch);
+  up.forEach(l => l.sendFrequency());
+  const off = links.filter(l => !l.ch).map(l => l.label);
+  $("note").textContent = !up.length ? "Nothing is connected yet. This will be sent when it is."
+    : off.length ? `Sending to the ${up[0].label} only. The ${off[0]} isn't connected.`
+    : "Sending to the amp and the tuner.";
+}
+
+$("bands").innerHTML = BANDS.map(b =>
+  `<button type="button" data-band="${b.name}" aria-pressed="false">${b.name.slice(0, -1)} m<small>${mhz(b.hz)}</small></button>`).join("");
+$("bands").onclick = e => {
+  const b = e.target.closest("button");
+  if (b) setFrequency(BANDS.find(x => x.name === b.dataset.band).hz);
+};
+
+$("other").onsubmit = e => {
+  e.preventDefault();
+  const hz = Math.round(Number($("mhz").value.trim().replace(",", ".")) * 1e6);
+  if (!bandOf(hz)) { $("note").textContent = "Not sent: enter a ham band frequency in MHz, such as 14.200."; return; }
+  $("mhz").blur();
+  setFrequency(hz);
+};
+
+$("log").closest("details").ontoggle = () => $("log").textContent = lines.join("\n");
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(lines.join("\n")); $("copy").textContent = "Copied"; }
+  catch { $("copy").textContent = "Couldn't copy: select the text"; }
+  setTimeout(() => $("copy").textContent = "Copy log", 2000);
+};
+
+links.push(
+  new Link("amp", "amp", [{ namePrefix: "XG" }, { namePrefix: "GPA" }]),
+  new Link("tuner", "tuner", [{ namePrefix: "ATU" }]));
+
+if (!navigator.bluetooth) {
+  $("warn").hidden = false;
+  links.forEach(l => l.button.disabled = true);
+}
+
+// Keep the screen on where the browser allows it; a locked phone drops the links.
+async function awake() {
+  try { await navigator.wakeLock.request("screen"); } catch { /* not supported */ }
+}
+document.addEventListener("click", awake, { once: true });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  awake();
+  for (const l of links) {
+    if (l.wanted && l.device && !l.device.gatt.connected) { l.ch = null; l.run(); }
+  }
+});
+</script>
+</body>
+</html>
