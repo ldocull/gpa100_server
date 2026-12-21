@@ -379,10 +379,10 @@ $("copy").onclick = async () => {
   setTimeout(() => $("copy").textContent = "Copy log", 2000);
 };
 
-// One filter each: Bluefy showed an empty list when the amp had two (it may
-// want all of them to match). The checkbox lists everything if this fails.
+// The amp doesn't reliably broadcast its name (XG_GPA100), only its FFE0
+// service, so a name filter can hide it. The tuner broadcasts both.
 links.push(
-  new Link("amp", "amp", [{ namePrefix: "XG" }]),
+  new Link("amp", "amp", [{ services: [SERVICE] }]),
   new Link("tuner", "tuner", [{ namePrefix: "ATU" }]));
 
 if (!navigator.bluetooth) {
