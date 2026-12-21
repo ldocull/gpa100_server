@@ -94,7 +94,10 @@ pre { font-size: .8rem; max-height: 280px; overflow: auto; white-space: pre-wrap
 // (src/civ.rs) does. The tuner also talks plain text lines on the same
 // characteristic (esp32/src/lines.rs).
 
-const SERVICE = 0xFFE0, CHAR = 0xFFE1;
+// Full 128-bit strings: Bluefy refuses requestDevice (rejecting with a bare
+// number, not an Error) when it is given 16-bit numbers.
+const SERVICE = "0000ffe0-0000-1000-8000-00805f9b34fb";
+const CHAR = "0000ffe1-0000-1000-8000-00805f9b34fb";
 const RADIO = 0xA4, CONTROLLER = 0xE0;
 const CONNECT_TIMEOUT = 15000, RETRY_MIN = 2000, RETRY_MAX = 15000;
 
@@ -117,6 +120,8 @@ const $ = id => document.getElementById(id);
 const bandOf = hz => BANDS.find(b => hz >= b.low && hz <= b.high);
 const mhz = hz => (hz / 1e6).toFixed(6).replace(/0{1,3}$/, "");
 const hex = bytes => [...bytes].map(b => b.toString(16).padStart(2, "0")).join(" ").toUpperCase();
+/** Bluefy may reject with a bare number, a string or nothing. */
+const why = e => e && e.message ? `${e.name || "Error"}: ${e.message}` : `browser error ${String(e)}`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------------------------------------------------------------- CI-V
@@ -212,8 +217,8 @@ class Link {
       this.wanted = true;
       this.run();
     } catch (e) {
-      log(this, `choose: ${e.name}: ${e.message}`);
-      this.show(e.name === "NotFoundError" ? "No device chosen" : `Couldn't open the device list: ${e.message}`);
+      log(this, `choose: ${why(e)}`);
+      this.show(e && e.name === "NotFoundError" ? "No device chosen" : `No device chosen (${why(e)})`);
     } finally {
       this.button.disabled = false;
     }
@@ -236,7 +241,7 @@ class Link {
       try {
         await this.open();
       } catch (e) {
-        log(this, `connect: ${e.name || "Error"}: ${e.message || e}`);
+        log(this, `connect: ${why(e)}`);
         try { this.device.gatt.disconnect(); } catch { /* not connected */ }
         if (!this.wanted) break;
         this.show("No answer, trying again. Is it on, and free of other apps?");
@@ -290,7 +295,7 @@ class Link {
       else await ch.writeValue(data);
       log(this, `→ ${bytes[0] === 0xFE ? hex(bytes) : String.fromCharCode(...bytes).trim()}`);
     });
-    this.queue = job.catch(e => log(this, `write failed: ${e.name}: ${e.message}`));
+    this.queue = job.catch(e => log(this, `write failed: ${why(e)}`));
     return job;
   }
 
@@ -305,7 +310,7 @@ class Link {
       await this.write(this.ch, freqFrame(CONTROLLER, hz));
       if (hz === current && this.ch) this.show(this.detail || `Sent ${mhz(hz)} MHz`);
     } catch (e) {
-      if (this.ch) this.show(`Not sent: ${e.message}. Press the band again.`);
+      if (this.ch) this.show(`Not sent (${why(e)}). Press the band again.`);
     }
   }
 
