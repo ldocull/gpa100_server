@@ -76,7 +76,7 @@ pre { font-size: .8rem; max-height: 280px; overflow: auto; white-space: pre-wrap
 
 <section class="dev" id="amp"><div><strong>GPA100 amp</strong><p></p></div><button>Connect</button></section>
 <section class="dev" id="tuner"><div><strong>ATU-100 tuner</strong><p></p></div><button>Connect</button></section>
-<label class="check"><input type="checkbox" id="all"> Show every Bluetooth device in the list</label>
+<label class="check"><input type="checkbox" id="all"> Not in the list? Show every Bluetooth device</label>
 
 <details>
   <summary>Bluetooth log</summary>
@@ -379,12 +379,10 @@ $("copy").onclick = async () => {
   setTimeout(() => $("copy").textContent = "Copy log", 2000);
 };
 
-// Bluefy showed an empty list with the name filters, so on Apple devices
-// start with everything listed.
-$("all").checked = /iPhone|iPad/.test(navigator.userAgent);
-
+// One filter each: Bluefy showed an empty list when the amp had two (it may
+// want all of them to match). The checkbox lists everything if this fails.
 links.push(
-  new Link("amp", "amp", [{ namePrefix: "XG" }, { namePrefix: "GPA" }]),
+  new Link("amp", "amp", [{ namePrefix: "XG" }]),
   new Link("tuner", "tuner", [{ namePrefix: "ATU" }]));
 
 if (!navigator.bluetooth) {
