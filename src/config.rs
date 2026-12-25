@@ -129,12 +129,27 @@ impl Default for AmpConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TunerConfig {
+    /// Bluetooth address of the ATU-100 to reconnect to.
+    pub address: Option<String>,
+    pub auto_connect: bool,
+}
+
+impl Default for TunerConfig {
+    fn default() -> Self {
+        Self { address: None, auto_connect: true }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
     pub theme: ThemeChoice,
     pub rigctld: RigctldConfig,
     pub amp: AmpConfig,
+    pub tuner: TunerConfig,
 }
 
 impl Config {
@@ -210,5 +225,6 @@ mod tests {
         let cfg: Config = toml::from_str("[rigctld]\nmodel = 2031\n").unwrap();
         assert!(!cfg.rigctld.no_handshake);
         assert_eq!(cfg.rigctld.model, 2031);
+        assert_eq!(cfg.tuner, TunerConfig::default());
     }
 }

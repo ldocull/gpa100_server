@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::civ::{self, AmpRequest, FrameParser};
 use crate::config::AmpConfig;
 use crate::state::{AmpLink, FoundDevice, RigState, Shared};
+use crate::tuner::is_tuner_name;
 
 pub const SERVICE_UUID: Uuid = uuid_from_u16(0xFFE0);
 pub const CHAR_UUID: Uuid = uuid_from_u16(0xFFE1);
@@ -45,7 +46,7 @@ enum SessionEnd {
     Shutdown,
 }
 
-async fn first_adapter() -> Result<Adapter> {
+pub async fn first_adapter() -> Result<Adapter> {
     let manager = Manager::new().await.context("Bluetooth is unavailable")?;
     manager
         .adapters()
@@ -58,6 +59,10 @@ async fn first_adapter() -> Result<Adapter> {
 async fn describe(p: &Peripheral) -> Option<FoundDevice> {
     let props = p.properties().await.ok().flatten()?;
     let name = props.local_name.clone();
+    // The ATU-100 offers the same service, but it has its own link (tuner.rs).
+    if is_tuner_name(name.as_deref()) {
+        return None;
+    }
     let named_like_amp = name
         .as_deref()
         .is_some_and(|n| n.to_ascii_uppercase().contains("GPA") || n.starts_with("XG"));

@@ -1,8 +1,8 @@
 [package]
 name = "gpa100_server"
-version = "1.0.8"
+version = "1.1.0"
 edition = "2024"
-description = "Makes a Xiegu GPA100 amplifier follow the radio's band over Bluetooth, with Hamlib rigctld sharing the radio."
+description = "Makes a Xiegu GPA100 amplifier and an ATU-100 tuner follow the radio's band over Bluetooth, with Hamlib rigctld sharing the radio."
 repository = "https://github.com/ldocull/gpa100_server"
 license = "GPL-3.0-or-later"
 
@@ -26,3 +26,6 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 winresource = "0.1.34"
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["test-util"] }

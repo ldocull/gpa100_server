@@ -8,7 +8,8 @@ use crate::band;
 use crate::config::{Config, ThemeChoice};
 use crate::discover::{self, PortInfo, RigModel};
 use crate::rigctld::RigCommand;
-use crate::state::{AmpLink, RigTest, Shared};
+use crate::state::{AmpLink, RigTest, Shared, TunerLink, TunerStatus};
+use crate::tuner::TunerCommand;
 
 pub struct App {
     _runtime: tokio::runtime::Runtime,
@@ -18,6 +19,7 @@ pub struct App {
     rig_draft: crate::config::RigctldConfig,
     rig_cmds: mpsc::UnboundedSender<RigCommand>,
     amp_cmds: mpsc::UnboundedSender<AmpCommand>,
+    tuner_cmds: mpsc::UnboundedSender<TunerCommand>,
     report_ptt: watch::Sender<bool>,
     /// Hamlib rig models from `rigctld -l` (loaded in the background).
     models: Vec<RigModel>,
@@ -28,6 +30,7 @@ pub struct App {
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         runtime: tokio::runtime::Runtime,
@@ -35,6 +38,7 @@ impl App {
         config: Config,
         rig_cmds: mpsc::UnboundedSender<RigCommand>,
         amp_cmds: mpsc::UnboundedSender<AmpCommand>,
+        tuner_cmds: mpsc::UnboundedSender<TunerCommand>,
         report_ptt: watch::Sender<bool>,
     ) -> Self {
         apply_theme(&cc.egui_ctx, config.theme);
@@ -45,6 +49,7 @@ impl App {
             config,
             rig_cmds,
             amp_cmds,
+            tuner_cmds,
             report_ptt,
             models: Vec::new(),
             models_error: None,
@@ -363,14 +368,7 @@ impl App {
         };
         ui.horizontal(|ui| {
             ui.strong("Amplifier (Bluetooth)");
-            let (ok, text) = match &link {
-                AmpLink::Idle => (false, "idle".to_owned()),
-                AmpLink::NoAdapter(e) => (false, e.clone()),
-                AmpLink::Scanning => (false, "scanning...".to_owned()),
-                AmpLink::Connecting(a) => (false, format!("connecting to {a}...")),
-                AmpLink::Retrying(a) => (false, format!("lost {a}, retrying...")),
-                AmpLink::Connected(a) => (true, format!("connected to {a}")),
-            };
+            let (ok, text) = link_text(&link);
             indicator(ui, ok, &text, &text);
             if handshake {
                 ui.label(RichText::new("handshake OK").weak());
@@ -436,6 +434,129 @@ impl App {
         }
     }
 
+    fn tuner_section(&mut self, ui: &mut egui::Ui) {
+        let (link, status, sent, devices) = {
+            let s = self.shared.lock();
+            (s.tuner.clone(), s.tuner_status.clone(), s.tuner_sent_hz, s.tuner_devices.clone())
+        };
+        ui.horizontal(|ui| {
+            ui.strong("Tuner (ATU-100, Bluetooth)");
+            let (ok, text) = link_text(&link);
+            indicator(ui, ok, &text, &text);
+        });
+        if let Some(hz) = sent {
+            ui.label(format!("Last frequency sent to tuner: {} MHz", band::format_hz(hz)));
+        }
+        let connected = matches!(link, TunerLink::Connected(_));
+        if connected {
+            self.tuner_status(ui, status.as_ref());
+        }
+
+        ui.horizontal(|ui| {
+            let can_scan = matches!(link, TunerLink::Idle);
+            if ui.add_enabled(can_scan, egui::Button::new("Scan")).clicked() {
+                let _ = self.tuner_cmds.send(TunerCommand::Scan);
+            }
+            let active = connected || matches!(link, TunerLink::Connecting(_) | TunerLink::Retrying(_));
+            if ui
+                .add_enabled(active, egui::Button::new("Disconnect"))
+                .on_hover_text("Frees the tuner, for example for the ATU-100 Panel over Bluetooth.")
+                .clicked()
+            {
+                let _ = self.tuner_cmds.send(TunerCommand::Disconnect);
+            }
+            if ui.checkbox(&mut self.config.tuner.auto_connect, "Reconnect at start-up").changed() {
+                self.save();
+            }
+        });
+        if !matches!(link, TunerLink::Idle) {
+            return;
+        }
+
+        if !devices.is_empty() {
+            egui::Grid::new("tuners").striped(true).num_columns(4).show(ui, |ui| {
+                for d in &devices {
+                    ui.strong(d.name.as_deref().unwrap_or("(no name)"));
+                    ui.monospace(&d.address);
+                    ui.label(d.rssi.map(|r| format!("{r} dBm")).unwrap_or_default());
+                    if ui.button("Connect").clicked() {
+                        self.config.tuner.address = Some(d.address.clone());
+                        self.save();
+                        let _ = self.tuner_cmds.send(TunerCommand::Connect(d.address.clone()));
+                    }
+                    ui.end_row();
+                }
+            });
+        } else if let Some(addr) = self.config.tuner.address.clone() {
+            ui.horizontal(|ui| {
+                ui.label(format!("Saved tuner: {addr}"));
+                if ui.button("Connect").clicked() {
+                    let _ = self.tuner_cmds.send(TunerCommand::Connect(addr.clone()));
+                }
+            });
+        } else {
+            ui.label(RichText::new("Press Scan to find an ATU-100 with the ESP32 Bluetooth module.").weak());
+        }
+    }
+
+    /// Readings and controls while the tuner is connected.
+    fn tuner_status(&self, ui: &mut egui::Ui, status: Option<&TunerStatus>) {
+        let Some(st) = status else {
+            ui.label(RichText::new("Waiting for the tuner's status...").weak());
+            return;
+        };
+        if !st.online {
+            ui.label(RichText::new("The module is connected, but the tuner itself is not answering it.").color(warn_color(ui)));
+        }
+        let show = |v: Option<String>| v.filter(|_| st.online).unwrap_or_else(|| "--".into());
+        ui.horizontal(|ui| {
+            let big = |text: String| RichText::new(text).size(20.0).strong();
+            ui.label("SWR");
+            ui.label(big(show(st.swr.map(|v| format!("{v:.2}")))));
+            ui.add_space(12.0);
+            ui.label("Power");
+            ui.label(big(show(st.power_w.map(|v| format!("{v:.1} W")))));
+            ui.add_space(12.0);
+            ui.label(format!(
+                "L {}   C {}",
+                show(st.l_uh.map(|v| format!("{v:.2} µH"))),
+                show(st.c_pf.map(|v| format!("{v:.0} pF")))
+            ));
+            if st.tuning {
+                ui.strong("TUNING");
+            }
+            if st.overload {
+                ui.label(RichText::new("OVERLOAD").strong().color(Color32::RED));
+            }
+        });
+        ui.horizontal(|ui| {
+            let send = |line| {
+                let _ = self.tuner_cmds.send(TunerCommand::Send(line));
+            };
+            if ui
+                .add_enabled(st.online && !st.tuning, egui::Button::new("Tune"))
+                .on_hover_text("Starts a tune. Key the radio for it, at low power and with the amp not amplifying.")
+                .clicked()
+            {
+                send("TUNE");
+            }
+            if ui.add_enabled(st.online, egui::Button::selectable(st.bypass, "Bypass")).clicked() {
+                send(if st.bypass { "BYPASS OFF" } else { "BYPASS ON" });
+            }
+            if ui
+                .add_enabled(st.online, egui::Button::selectable(st.auto, "Auto"))
+                .on_hover_text("The tuner starts a tune by itself when the SWR is high.")
+                .clicked()
+            {
+                send(if st.auto { "AUTO OFF" } else { "AUTO ON" });
+            }
+            if let Some(band) = &st.band {
+                let saved = if st.saved_bands.contains(band) { "has saved settings" } else { "nothing saved yet" };
+                ui.label(RichText::new(format!("{band}: {saved}")).weak());
+            }
+        });
+    }
+
     fn log_panel(&self, ui: &mut egui::Ui) {
         ui.strong("Log");
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
@@ -460,6 +581,8 @@ impl eframe::App for App {
                 self.rig_section(ui);
                 ui.separator();
                 self.amp_section(ui);
+                ui.separator();
+                self.tuner_section(ui);
             });
         });
         // Background tasks update shared state; refresh a few times a second.
@@ -479,6 +602,18 @@ fn apply_theme(ctx: &egui::Context, theme: ThemeChoice) {
 fn is_basic_usb_serial(description: &str) -> bool {
     let d = description.to_ascii_uppercase();
     ["CH340", "CH341", "CH343", "CH9102", "PL2303", "CP210"].iter().any(|chip| d.contains(chip))
+}
+
+/// Whether a Bluetooth link is up, and its state in words.
+fn link_text(link: &AmpLink) -> (bool, String) {
+    match link {
+        AmpLink::Idle => (false, "idle".to_owned()),
+        AmpLink::NoAdapter(e) => (false, e.clone()),
+        AmpLink::Scanning => (false, "scanning...".to_owned()),
+        AmpLink::Connecting(a) => (false, format!("connecting to {a}...")),
+        AmpLink::Retrying(a) => (false, format!("lost {a}, retrying...")),
+        AmpLink::Connected(a) => (true, format!("connected to {a}")),
+    }
 }
 
 fn warn_color(ui: &egui::Ui) -> Color32 {
