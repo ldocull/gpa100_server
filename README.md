@@ -4,6 +4,10 @@ Makes a **Xiegu GPA100** HF amplifier follow your radio's band over the amp's
 built-in Bluetooth. Hamlib `rigctld` owns the radio's serial port, so WSJT-X,
 VarAC, and other apps can share the radio at the same time.
 
+It can also drive an **ATU-100** antenna tuner fitted with the
+[ESP32 module](https://github.com/ldocull/atu100-esp32), over a second
+Bluetooth link, at the same time as the amp.
+
 Runs on Windows and Linux.
 
 <img width="422" height="482" alt="GPA100 Server window" src="docs/screenshot.png" />
@@ -12,6 +16,7 @@ Runs on Windows and Linux.
 radio ──serial──> rigctld ──TCP :4532──> WSJT-X, VarAC, ...
                      │
                      └──TCP──> GPA100 Server ──Bluetooth──> GPA100 (band follows the radio)
+                                            └──Bluetooth──> ATU-100 (saved L/C follows the radio)
 ```
 
 ## Features
@@ -21,7 +26,9 @@ radio ──serial──> rigctld ──TCP :4532──> WSJT-X, VarAC, ...
 - Starts and supervises `rigctld` for you, or connects to one that is already
   running.
 - Pick the Hamlib rig model and serial port from lists.
-- Reconnects to the amp and to rigctld automatically.
+- Sends the same frequency to an ATU-100 tuner, shows its SWR, power and L/C,
+  and has Tune, Bypass and Auto buttons for it.
+- Reconnects to the amp, the tuner and rigctld automatically, each on its own.
 - Light, dark, and system themes.
 
 ## Download
@@ -108,7 +115,30 @@ pairing. If your system insists on pairing, use PIN `0000`.
 
 The app remembers the amp and reconnects to it at the next start.
 
-### 4. Point your other apps at rigctld
+### 4. Connect the ATU-100 tuner (optional)
+
+The tuner needs the ESP32 module with its **Bluetooth** firmware.
+
+1. Close the Bluetooth link of any other program or phone that uses the tuner.
+   The tuner serves one connection and the newest one takes over, so two
+   programs would keep taking it from each other.
+2. Under **Tuner (ATU-100, Bluetooth)**, click **Scan**, then **Connect** next
+   to `ATU-100` (your callsign follows the name if you set one).
+3. The panel shows SWR, power, L and C. Change band on the radio and check that
+   **Last frequency sent to tuner** follows.
+
+The app remembers the tuner and reconnects to it at the next start. If a link
+drops it goes back to the tuner within a few seconds; the amp's link is
+separate and is not touched. **Disconnect** frees the tuner for another
+program. The tuner never appears in the amp's list.
+
+**Tune** only starts the tune: you key the radio for it, at low power and with
+the amp not amplifying.
+
+If the log says that the link keeps dropping, look at the antenna first: a
+closed metal box around the ESP32 blocks Bluetooth.
+
+### 5. Point your other apps at rigctld
 
 In WSJT-X, VarAC, and similar apps, choose rig **Hamlib NET rigctl** with
 server `127.0.0.1:4532`. Don't let them open the radio's COM port directly:

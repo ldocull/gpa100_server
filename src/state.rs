@@ -34,6 +34,27 @@ pub enum AmpLink {
     Retrying(String),
 }
 
+/// The tuner's link goes through the same states as the amp's.
+pub type TunerLink = AmpLink;
+
+/// The tuner's last STATUS line.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TunerStatus {
+    /// The tuner itself is answering its ESP32 module.
+    pub online: bool,
+    pub swr: Option<f32>,
+    pub power_w: Option<f32>,
+    pub l_uh: Option<f32>,
+    pub c_pf: Option<f32>,
+    pub auto: bool,
+    pub bypass: bool,
+    pub tuning: bool,
+    pub overload: bool,
+    pub band: Option<String>,
+    /// Bands with a saved L/C setting.
+    pub saved_bands: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct FoundDevice {
     pub address: String,
@@ -52,6 +73,10 @@ pub struct Status {
     pub amp_handshake: bool,
     pub last_sent_hz: Option<u64>,
     pub devices: Vec<FoundDevice>,
+    pub tuner: TunerLink,
+    pub tuner_status: Option<TunerStatus>,
+    pub tuner_sent_hz: Option<u64>,
+    pub tuner_devices: Vec<FoundDevice>,
     pub log: VecDeque<String>,
 }
 

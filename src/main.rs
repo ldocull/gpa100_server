@@ -9,6 +9,7 @@ mod discover;
 mod gui;
 mod rigctld;
 mod state;
+mod tuner;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -142,7 +143,7 @@ pub fn frame_shown() {
 /// How long the window may take to draw its first frame before wgpu counts as hung.
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Starts the radio and amp tasks once the window has drawn its first frame.
+/// Starts the radio, amp and tuner tasks once the window has drawn its first frame.
 ///
 /// On some PCs (old or generic graphics drivers) wgpu neither works nor fails:
 /// the window never appears. When `restart_with_glow` is set and no frame comes
@@ -184,6 +185,7 @@ struct Parts {
     config: Config,
     rig_cmd_tx: mpsc::UnboundedSender<rigctld::RigCommand>,
     amp_cmd_tx: mpsc::UnboundedSender<amp::AmpCommand>,
+    tuner_cmd_tx: mpsc::UnboundedSender<tuner::TunerCommand>,
     report_ptt_tx: watch::Sender<bool>,
 }
 
@@ -213,6 +215,7 @@ fn main() {
     let (report_ptt_tx, report_ptt_rx) = watch::channel(config.amp.report_ptt);
     let (rig_cmd_tx, rig_cmd_rx) = mpsc::unbounded_channel();
     let (amp_cmd_tx, amp_cmd_rx) = mpsc::unbounded_channel();
+    let (tuner_cmd_tx, tuner_cmd_rx) = mpsc::unbounded_channel();
 
     let order = renderers();
     let handle = runtime.handle().clone();
@@ -226,6 +229,7 @@ fn main() {
                 rig_tx,
                 rig_cmd_rx,
             ));
+            handle.spawn(tuner::run(task_config.tuner, task_shared.clone(), rig_rx.clone(), tuner_cmd_rx));
             handle.spawn(amp::run(task_config.amp, task_shared, rig_rx, amp_cmd_rx));
         },
         order.first() == Some(&eframe::Renderer::Wgpu) && order.len() > 1,
@@ -237,6 +241,7 @@ fn main() {
         config,
         rig_cmd_tx,
         amp_cmd_tx,
+        tuner_cmd_tx,
         report_ptt_tx,
     }));
 
@@ -245,7 +250,7 @@ fn main() {
     for renderer in order {
         let mut viewport = eframe::egui::ViewportBuilder::default()
             .with_title(&title)
-            .with_inner_size([560.0, 640.0])
+            .with_inner_size([560.0, 760.0])
             .with_min_inner_size([420.0, 420.0]);
         if let Some(icon) = window_icon() {
             viewport = viewport.with_icon(icon);
@@ -270,6 +275,7 @@ fn main() {
                         p.config,
                         p.rig_cmd_tx,
                         p.amp_cmd_tx,
+                        p.tuner_cmd_tx,
                         p.report_ptt_tx,
                     )))
                 }),
